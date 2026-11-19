@@ -1,0 +1,4 @@
+# Overrides for the defaults in wire-legion's guardrails/caps.toml. Only list what you change.
+
+[fleet]
+max_concurrent_loops = 1   # start with one during the pilot

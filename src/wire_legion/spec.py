@@ -1,0 +1,76 @@
+"""Task specs: what a supervisor hands a loop agent."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+LOOP_TYPES = ("build", "test", "verify", "plan", "research", "vault", "retro")
+
+
+class SpecError(ValueError):
+    """A spec.json that a loop must not run."""
+
+
+@dataclass
+class TaskSpec:
+    loop: str
+    project: str
+    goal: str
+    issue: int | None = None
+    acceptance: list[dict] = field(default_factory=list)
+    checks: list[str] = field(default_factory=list)
+    protected_paths: list[str] = field(default_factory=list)
+    context: list[str] = field(default_factory=list)
+    max_iterations: int = 8
+    iteration_timeout_min: int = 25
+    token_budget: int = 400_000
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "TaskSpec":
+        known = {f.name for f in fields(cls)}
+        unknown = sorted(set(data) - known)
+        if unknown:
+            raise SpecError(f"unknown spec fields: {', '.join(unknown)}")
+        missing = [name for name in ("loop", "project", "goal") if not data.get(name)]
+        if missing:
+            raise SpecError(f"missing required spec fields: {', '.join(missing)}")
+        spec = cls(**data)
+        spec.validate()
+        return spec
+
+    @classmethod
+    def load(cls, path: str | Path) -> "TaskSpec":
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise SpecError(f"{path}: not valid JSON ({exc})") from exc
+        if not isinstance(data, dict):
+            raise SpecError(f"{path}: spec must be a JSON object")
+        return cls.from_dict(data)
+
+    def validate(self) -> None:
+        errors: list[str] = []
+        if self.loop not in LOOP_TYPES:
+            errors.append(f"loop must be one of {', '.join(LOOP_TYPES)}, got {self.loop!r}")
+        for i, item in enumerate(self.acceptance):
+            if not isinstance(item, dict) or not item.get("name"):
+                errors.append(f"acceptance[{i}] needs a name")
+            elif not isinstance(item.get("passes", False), bool):
+                errors.append(f"acceptance[{i}].passes must be true or false")
+        if self.loop in ("build", "test") and not self.checks:
+            errors.append(f"a {self.loop} loop needs at least one check command (backpressure)")
+        if self.loop == "build" and not self.acceptance:
+            errors.append("a build loop needs acceptance criteria")
+        for name in ("max_iterations", "iteration_timeout_min", "token_budget"):
+            if getattr(self, name) <= 0:
+                errors.append(f"{name} must be positive")
+        if errors:
+            raise SpecError("; ".join(errors))
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    def all_acceptance_pass(self) -> bool:
+        return all(item.get("passes") is True for item in self.acceptance)

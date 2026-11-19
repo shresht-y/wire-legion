@@ -1,0 +1,8 @@
+# One file per host, named after its hostname. Copy and edit.
+
+[host]
+role = "primary"                       # primary (the always-on VM) or fallback (e.g. desktop WSL2)
+worktree_root = "~/legion/worktrees"   # each task gets <root>/<project>/<issue>
+repos_root = "~/legion/repos"          # clones of the projects in projects.toml
+backend = "hcom"                       # hcom or herdr
+herdr_session = "legion"

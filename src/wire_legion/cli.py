@@ -1,0 +1,197 @@
+"""`legion` command line."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+from wire_legion import __version__
+from wire_legion.paths import config_dir, data_dir, guardrails_dir
+from wire_legion.spec import SpecError, TaskSpec
+
+TOOLS = {
+    "claude": ["claude", "--version"],
+    "hcom": ["hcom", "--version"],
+    "herdr": ["herdr", "--version"],
+    "git": ["git", "--version"],
+    "gh": ["gh", "--version"],
+}
+PLANNED = {
+    "bootstrap": "Phase 2: install and check herdr, hcom, Claude Code, git and gh on a new host",
+    "dashboard": "Phase 3: static analytics report from runs/ and GitHub",
+    "metrics": "Phase 3: weekly metrics into reports/metrics.md",
+}
+
+
+def load_caps(cfg: Path) -> dict:
+    caps = tomllib.loads((guardrails_dir() / "caps.toml").read_text(encoding="utf-8"))
+    override = cfg / "caps.toml"
+    if override.exists():
+        for section, values in tomllib.loads(override.read_text(encoding="utf-8")).items():
+            caps.setdefault(section, {}).update(values)
+    return caps
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    ok = True
+    print(f"wire-legion {__version__}  (data: {data_dir()})")
+    print(f"python {sys.version.split()[0]}  platform {sys.platform}")
+    for name, cmd in TOOLS.items():
+        if not shutil.which(cmd[0]):
+            print(f"  MISSING  {name}")
+            ok = False
+            continue
+        out = subprocess.run(cmd, capture_output=True, text=True)
+        print(f"  ok       {name}: {(out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else '?'}")
+    if shutil.which("hcom"):
+        out = subprocess.run(["hcom", "config", "terminal"], capture_output=True, text=True).stdout
+        current = out.strip().splitlines()[0] if out.strip() else "?"
+        herdr_line = next((line.strip() for line in out.splitlines() if line.strip().startswith("herdr")), "")
+        print(f"  hcom {current} (want: herdr)")
+        if "unavailable" in herdr_line:
+            print("  WARNING  hcom's herdr preset is unavailable on this platform; run the legion on Linux")
+            ok = False
+    if not sys.platform.startswith("linux"):
+        print("  note: the Claude Code OS sandbox only runs on Linux/WSL2; this host relies on permission rules alone")
+    cfg = config_dir(args.config)
+    print(f"config: {cfg} ({'found' if cfg.is_dir() else 'not found; run `legion init-config`'})")
+    return 0 if ok else 1
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    try:
+        spec = TaskSpec.load(args.spec)
+    except SpecError as exc:
+        print(f"invalid: {exc}")
+        return 1
+    print(f"ok: {spec.loop} loop for {spec.project} #{spec.issue}, max {spec.max_iterations} iterations")
+    return 0
+
+
+def cmd_spawn(args: argparse.Namespace) -> int:
+    from wire_legion.backends import get_backend
+    from wire_legion.breaker import BreakerConfig
+    from wire_legion.loop import LoopDriver
+
+    cfg = config_dir(args.config)
+    caps = load_caps(cfg)
+    task_dir = Path(args.task_dir).resolve()
+    try:
+        spec = TaskSpec.load(task_dir / "spec.json")
+    except (SpecError, OSError) as exc:
+        print(f"cannot start: {exc}")
+        return 1
+    worktree = Path(args.worktree).resolve()
+    if not (worktree / ".git").exists():
+        print(f"cannot start: {worktree} is not a git worktree")
+        return 1
+    if (cfg / "PAUSE").exists():
+        print("the legion is paused (`legion resume` to continue)")
+        return 3
+    breaker = caps.get("breaker", {})
+    driver = LoopDriver(
+        spec=spec,
+        task_dir=task_dir,
+        worktree=worktree,
+        backend=get_backend(args.backend),
+        breaker_config=BreakerConfig(
+            no_progress_threshold=breaker.get("no_progress_threshold", 3),
+            same_error_threshold=breaker.get("same_error_threshold", 5),
+            token_budget=spec.token_budget,
+        ),
+        is_paused=lambda: (cfg / "PAUSE").exists(),
+        usage_limit_wait_s=caps.get("limits", {}).get("usage_limit_wait_min", 60) * 60,
+        tool_cap=caps.get("limits", {}).get("tool_calls_per_iteration", 150),
+    )
+    report = driver.run()
+    print(json.dumps({"outcome": report.outcome.value, "reason": report.reason,
+                      "iterations": report.iterations, "tokens": report.tokens}, indent=2))
+    return 0 if report.outcome.value == "done" else 2
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    cfg = config_dir(args.config)
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "PAUSE").write_text("paused\n", encoding="utf-8")
+    print("paused: running loops stop at their next iteration boundary")
+    # Phase 2: --now (interrupt + WIP checkpoint push) and the GitHub legion:pause-all label + host lease.
+    return 0
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    flag = config_dir(args.config) / "PAUSE"
+    flag.unlink(missing_ok=True)
+    print("resumed")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    tasks = config_dir(args.config) / "tasks"
+    if not tasks.is_dir():
+        print("no tasks yet")
+        return 0
+    for task in sorted(p for p in tasks.iterdir() if p.is_dir()):
+        report = task / "report.json"
+        state = json.loads(report.read_text(encoding="utf-8")) if report.exists() else {}
+        print(f"{task.name:40} {state.get('outcome', 'not run'):12} {state.get('reason', '')}")
+    return 0
+
+
+def cmd_init_config(args: argparse.Namespace) -> int:
+    target = Path(args.path).expanduser().resolve()
+    if target.exists() and any(target.iterdir()):
+        print(f"{target} exists and is not empty; not touching it")
+        return 1
+    shutil.copytree(data_dir() / "examples" / "wire-legion-config", target, dirs_exist_ok=True)
+    for sub in ("tasks", "runs", "reports"):
+        (target / sub).mkdir(exist_ok=True)
+    print(f"created {target}; set LEGION_CONFIG={target} or pass --config")
+    return 0
+
+
+def cmd_planned(args: argparse.Namespace) -> int:
+    print(f"`legion {args.command}` is not built yet ({PLANNED[args.command]}).")
+    return 2
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="legion", description="Wire Legion: a fleet of Claude Code loop agents.")
+    parser.add_argument("--version", action="version", version=f"wire-legion {__version__}")
+    parser.add_argument("--config", help="path to your wire-legion-config checkout (default: $LEGION_CONFIG)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("doctor", help="check the tools and config on this host").set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("validate", help="check a spec.json")
+    p.add_argument("spec")
+    p.set_defaults(func=cmd_validate)
+
+    p = sub.add_parser("spawn", help="run one loop for a task folder containing spec.json")
+    p.add_argument("task_dir")
+    p.add_argument("--worktree", required=True, help="git worktree the agent works in")
+    p.add_argument("--backend", default="hcom", choices=["hcom", "herdr"])
+    p.set_defaults(func=cmd_spawn)
+
+    p = sub.add_parser("pause", help="stop loops at their next iteration boundary")
+    p.set_defaults(func=cmd_pause)
+    p = sub.add_parser("resume", help="clear the pause flag")
+    p.set_defaults(func=cmd_resume)
+    sub.add_parser("status", help="list tasks and their last outcome").set_defaults(func=cmd_status)
+
+    p = sub.add_parser("init-config", help="create a private wire-legion-config folder from the example")
+    p.add_argument("path")
+    p.set_defaults(func=cmd_init_config)
+
+    for name, text in PLANNED.items():
+        sub.add_parser(name, help=f"(planned) {text}").set_defaults(func=cmd_planned)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)

@@ -1,0 +1,30 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --group dev pytest -q
+
+  protect-guardrails:
+    # Agents may change Learned rules and skills, never the code that limits them.
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'human-approved-guardrails')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fail if protected paths changed
+        run: |
+          changed=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
+          echo "$changed"
+          if echo "$changed" | grep -E '^(guardrails/|src/|\.github/|supervisors/)'; then
+            echo "::error::This PR changes guardrails, code or CI. A human must add the 'human-approved-guardrails' label."
+            exit 1
+          fi

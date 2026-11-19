@@ -1,0 +1,48 @@
+{
+  "permissions": {
+    "defaultMode": "acceptEdits",
+    "disableBypassPermissionsMode": "disable",
+    "allow": [
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)",
+      "Bash(git show*)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git restore *)",
+      "Bash(git push origin legion/*)",
+      "Bash(git push -u origin legion/*)",
+      "Bash(gh issue view *)",
+      "Bash(gh issue comment *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr view *)",
+      "Bash(gh pr diff *)",
+      "Bash(gh pr comment *)",
+      "Bash(hcom send *)",
+      "Bash(hcom list*)",
+      "Bash(hcom transcript *)"
+    ],
+    "deny": [
+      "Bash(git push * main*)",
+      "Bash(git push * master*)",
+      "Bash(git push --force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * --force*)",
+      "Bash(git reset --hard*)",
+      "Bash(gh pr merge*)",
+      "Bash(gh repo delete*)",
+      "Bash(gh repo edit*)",
+      "Bash(gh release *)",
+      "Bash(gh api *)",
+      "Bash(gh auth *)",
+      "Bash(sudo *)",
+      "Bash(hcom kill*)",
+      "Bash(hcom config*)",
+      "Bash(hcom relay*)",
+      "Bash(herdr server*)",
+      "Edit(//**/.claude/**)",
+      "Edit(//**/.git/hooks/**)",
+      "Edit(//**/.github/workflows/**)"
+    ]
+  }
+}

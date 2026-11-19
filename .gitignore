@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+uv.lock
+# local, per-run state never belongs in this repo (it lives in wire-legion-config)
+tasks/
+runs/
+reports/
+.legion/

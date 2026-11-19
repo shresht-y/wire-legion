@@ -1,0 +1,205 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from wire_legion.backends import AgentHandle, WaitResult
+from wire_legion.loop import LoopDriver, Outcome
+from wire_legion.spec import TaskSpec
+
+
+class FakeBackend:
+    """Plays a script: each step is (wait_result, status_dict_or_None, tokens)."""
+
+    def __init__(self, steps):
+        self.steps = list(steps)
+        self.started = []
+        self.stopped = []
+        self._workdir = None
+
+    def start(self, *, name_hint, workdir, prompt, settings_path):
+        assert Path(settings_path).exists()
+        assert (Path(workdir) / ".legion" / "prompt.md").exists()
+        self._workdir = Path(workdir)
+        self.started.append(name_hint)
+        return AgentHandle(name=name_hint)
+
+    def wait(self, agent, timeout_s):
+        wait, status, self._tokens = self.steps.pop(0)
+        if status is not None:
+            (self._workdir / ".legion" / "status.json").write_text(json.dumps(status))
+        return wait
+
+    def tokens(self, agent):
+        return self._tokens
+
+    def stop(self, agent):
+        self.stopped.append(agent.name)
+
+
+def spec(**overrides):
+    data = {
+        "loop": "build", "project": "Demo", "issue": 7, "goal": "add a thing",
+        "acceptance": [{"name": "thing exists", "passes": False}],
+        "checks": ["pytest"], "max_iterations": 6,
+    }
+    data.update(overrides)
+    return TaskSpec.from_dict(data)
+
+
+def make_driver(tmp_path, steps, commits, failures, **kwargs):
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    commit_iter = iter(commits)
+    fail_iter = iter(failures)
+    backend = FakeBackend(steps)
+    driver = LoopDriver(
+        spec=kwargs.pop("task_spec", None) or spec(),
+        task_dir=tmp_path / "task",
+        worktree=worktree,
+        backend=backend,
+        checks_runner=lambda cmds, wt, log_path=None: next(fail_iter),
+        head_commit=lambda wt: next(commit_iter),
+        linux_sandbox=False,
+        **kwargs,
+    )
+    return driver, backend
+
+
+DONE = {"state": "done", "summary": "built it", "acceptance": [{"name": "thing exists", "passes": True}]}
+CONT = {"state": "continue", "summary": "working"}
+
+
+def test_done_after_progress(tmp_path):
+    driver, backend = make_driver(
+        tmp_path,
+        steps=[(WaitResult.IDLE, CONT, 100), (WaitResult.IDLE, DONE, 100)],
+        commits=["c0", "c1", "c2"],
+        failures=[["pytest"], []],
+    )
+    report = driver.run()
+    assert report.outcome == Outcome.DONE
+    assert report.iterations == 2 and report.tokens == 200
+    assert backend.stopped == backend.started  # every iteration's process was stopped
+    saved = json.loads((tmp_path / "task" / "report.json").read_text())
+    assert saved["outcome"] == "done"
+    assert len((tmp_path / "task" / "iterations.jsonl").read_text().splitlines()) == 2
+
+
+def test_false_done_is_rejected_with_driver_note(tmp_path):
+    driver, _ = make_driver(
+        tmp_path,
+        steps=[(WaitResult.IDLE, DONE, 10), (WaitResult.IDLE, DONE, 10)],
+        commits=["c0", "c1", "c2"],
+        failures=[["pytest"], []],
+    )
+    report = driver.run()
+    assert report.outcome == Outcome.DONE and report.iterations == 2
+    assert "Driver note" in (tmp_path / "task" / "progress.md").read_text()
+
+
+def test_impossible_task_trips_breaker_before_cap(tmp_path):
+    driver, _ = make_driver(
+        tmp_path,
+        steps=[(WaitResult.IDLE, CONT, 10)] * 6,
+        commits=["c0"] * 7,
+        failures=[["pytest"]] * 6,
+    )
+    report = driver.run()
+    assert report.outcome == Outcome.STUCK
+    assert "no new commit" in report.reason
+    assert report.iterations == 3
+
+
+def test_agent_reports_stuck(tmp_path):
+    driver, _ = make_driver(
+        tmp_path,
+        steps=[(WaitResult.IDLE, {"state": "stuck", "summary": "need an API key decision"}, 10)],
+        commits=["c0", "c0"],
+        failures=[["pytest"]],
+    )
+    report = driver.run()
+    assert report.outcome == Outcome.STUCK and "API key" in report.reason
+
+
+def test_missing_status_counts_as_continue(tmp_path):
+    driver, _ = make_driver(
+        tmp_path,
+        steps=[(WaitResult.IDLE, None, 10), (WaitResult.IDLE, DONE, 10)],
+        commits=["c0", "c1", "c2"],
+        failures=[[], []],
+    )
+    assert driver.run().outcome == Outcome.DONE
+
+
+def test_pause_stops_at_iteration_boundary(tmp_path):
+    calls = {"n": 0}
+
+    def paused():
+        calls["n"] += 1
+        return calls["n"] > 1
+
+    driver, backend = make_driver(
+        tmp_path,
+        steps=[(WaitResult.IDLE, CONT, 10)] * 3,
+        commits=["c0", "c1"],
+        failures=[[]],
+        is_paused=paused,
+    )
+    report = driver.run()
+    assert report.outcome == Outcome.PAUSED
+    assert len(backend.started) == 1
+
+
+def test_usage_limit_waits_without_spending_an_iteration(tmp_path):
+    slept = []
+    driver, backend = make_driver(
+        tmp_path,
+        steps=[(WaitResult.USAGE_LIMIT, None, 0), (WaitResult.IDLE, DONE, 10)],
+        commits=["c0", "c1"],
+        failures=[[]],
+        sleep=slept.append,
+        usage_limit_wait_s=5,
+    )
+    report = driver.run()
+    assert report.outcome == Outcome.DONE and report.iterations == 1
+    assert slept == [5]
+    assert len(backend.started) == 2
+
+
+def test_blocked_escalates(tmp_path):
+    driver, _ = make_driver(tmp_path, steps=[(WaitResult.BLOCKED, None, 0)], commits=["c0"], failures=[])
+    assert driver.run().outcome == Outcome.BLOCKED
+
+
+def test_resume_carries_progress_from_task_dir(tmp_path):
+    task = tmp_path / "task"
+    task.mkdir()
+    (task / "progress.md").write_text("# earlier machine\n- step 1 done\n")
+    driver, _ = make_driver(
+        tmp_path, steps=[(WaitResult.IDLE, DONE, 1)], commits=["c0", "c1"], failures=[[]],
+    )
+    driver.run()
+    prompt = (tmp_path / "wt" / ".legion" / "prompt.md").read_text()
+    assert "step 1 done" in prompt
+
+
+def test_research_loop_not_tripped_by_missing_commits(tmp_path):
+    research = spec(loop="research", checks=[], acceptance=[], max_iterations=5)
+    driver, _ = make_driver(
+        tmp_path,
+        steps=[(WaitResult.IDLE, CONT, 1)] * 4 + [(WaitResult.IDLE, {"state": "done", "summary": "answered"}, 1)],
+        commits=["c0"] * 6,
+        failures=[[]] * 5,
+        task_spec=research,
+    )
+    report = driver.run()
+    assert report.outcome == Outcome.DONE and report.iterations == 5
+
+
+@pytest.mark.parametrize("bad", ['{"state": "finished"}', "not json"])
+def test_invalid_status_is_continue(tmp_path, bad):
+    driver, _ = make_driver(tmp_path, steps=[], commits=["c0"], failures=[])
+    driver.prepare()
+    (driver.control / "status.json").write_text(bad)
+    assert driver._read_status()["state"] == "continue"

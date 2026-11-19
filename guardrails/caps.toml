@@ -1,0 +1,20 @@
+# Default caps. Override any value in <wire-legion-config>/caps.toml.
+# These are enforced by the legion CLI, never by the model.
+
+[fleet]
+max_concurrent_loops = 2        # foreman may not run more loops than this at once
+daily_iteration_budget = 60     # across all loops; the foreman stops dispatching past it
+
+[limits]
+tool_calls_per_iteration = 150  # PreToolUse hook cap inside one iteration
+usage_limit_wait_min = 60       # wait this long when the Claude plan's usage limit is hit
+max_usage_waits = 6
+
+[breaker]                       # thresholds from frankbria/ralph-claude-code
+no_progress_threshold = 3       # iterations without a new commit (committing loops only)
+same_error_threshold = 5        # identical failing checks in a row
+
+[spec_defaults]
+max_iterations = 8
+iteration_timeout_min = 25
+token_budget = 400000

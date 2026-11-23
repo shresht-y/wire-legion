@@ -3,15 +3,15 @@
 The legion runs in its own WSL2 distro, `legion`, on a Windows machine you keep using as normal. Nothing gets wiped.
 The same steps work on both hosts:
 
-| | Old laptop (main host) | Desktop (backup, for trips) |
+| | Old laptop (main host) | Desktop (dev machine, optional worker, trip host) |
 |---|---|---|
 | `.wslconfig` | `memory=12GB`, `processors=4`, `vmIdleTimeout=-1` | `memory=16GB` of 31; `vmIdleTimeout=-1` only before a trip |
 | Loops at once | 1–2 | 2–3 |
-| Tailscale | inside the distro, `legion-laptop` | inside the distro, `legion-desktop` |
-| sshd port inside the distro | 22 | 22 |
+| Tailscale | inside the distro, `legion-laptop` | **on Windows**, `legion-desktop` (the distro goes out through Windows) |
+| sshd port inside the distro | 22 | 22, reached through WSL's localhost forwarding |
 | Keepalive task (step 4) | enabled | registered **disabled**; enabled only before a trip |
 
-The desktop is your everyday machine, so the legion only runs there while you travel. See [Before a trip](#before-a-trip-desktop).
+The desktop is your everyday machine. You write Wire Legion's code there (see [development.md](development.md)), and its distro runs the legion only when you lend it or travel. See [Before a trip](#before-a-trip-desktop).
 
 About an hour per host. **(Windows)** steps run in an admin PowerShell; **(legion)** steps run inside the distro.
 Items marked **VERIFY** are untested assumptions: record what you see in `docs/phase0-findings.md`.
@@ -140,15 +140,23 @@ sudo systemctl enable --now ssh
 
 ## 6. Tailscale (private network, free)
 
-**Both hosts: Tailscale inside the distro.** Each distro becomes its own tailnet machine (`legion-laptop`, `legion-desktop`); Windows doesn't need Tailscale.
+**Laptop: Tailscale inside the distro.** The distro becomes its own tailnet machine, `legion-laptop`; laptop Windows doesn't need Tailscale.
 ```bash
 curl -fsSL https://tailscale.com/install.sh | sh
-sudo tailscale up --hostname legion-laptop      # or, with no sudo password: wsl -d legion -u root -- tailscale up --hostname legion-desktop
+sudo tailscale up --hostname legion-laptop
 ```
-For the desktop, turn on **Disable key expiry** for `legion-desktop` in the Tailscale admin console. It's off for weeks at a time, and an expired key would only show up when you're away.
 
-The desktop originally planned Tailscale on Windows plus WSL `networkingMode=mirrored` and Hyper-V firewall rules. It was dropped on 2026-11-23:
-the laptop's way was already proven, needs no admin steps, and mirrored mode would also change networking for Docker Desktop, which shares the WSL VM.
+**Desktop: Tailscale on Windows** (`winget install Tailscale.Tailscale`, sign in, then `tailscale set --hostname legion-desktop`).
+- **Why Windows:** the desktop is also the dev machine, so Windows itself needs the tailnet, and [Tailscale says not to run it on Windows and inside WSL 2 together](https://tailscale.com/kb/1295/install-windows-wsl2).
+- **The distro's outbound traffic** (a worker calling the laptop) goes through Windows' Tailscale via WSL's NAT. **VERIFY** that `legion-laptop` resolves inside the distro (WSL DNS tunnelling).
+- **Inbound** (your phone on a trip): `tailscale serve --bg --tcp 2222 tcp://localhost:22` on Windows forwards the tailnet's port 2222 to WSL's localhost forwarding, and from there to the distro's sshd. In Termius, use port 2222. SSH works, mosh doesn't (UDP isn't forwarded).
+- The distro still has the Tailscale package (`tailscaled` disabled) as a fallback.
+
+On both, turn on **Disable key expiry** for the machine in the Tailscale admin console (Machines → ⋯). Keys otherwise expire after 180 days, even on a machine that's always online.
+
+Two desktop designs were dropped on 2026-11-23:
+- Tailscale on Windows plus mirrored networking and Hyper-V firewall rules: mirrored mode would also change networking for Docker Desktop, which shares the WSL VM.
+- Tailscale inside the desktop's distro: Windows couldn't reach the laptop for development.
 
 Never open the router to it, and never use Tailscale Funnel. Nothing should be reachable from the public internet.
 
@@ -242,10 +250,10 @@ The desktop's distro normally stops seconds after you close it. To run the legio
 2. On the desktop:
    - Uncomment `vmIdleTimeout=-1` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`.
    - Run `Enable-ScheduledTask -TaskName "Legion keepalive"`, then `Start-ScheduledTask -TaskName "Legion keepalive"`.
-   - Pull the latest code and config, so the desktop runs what the laptop last pushed: `wsl -d legion -- bash -lc "git -C ~/legion/wire-legion pull && git -C ~/wire-legion-config pull"`.
-   - Run `wsl -d legion -- bash -lc "legion doctor"`.
+   - Update the distro's code: `.\scripts\deploy.ps1 -DesktopDistro` (pulls `main` and runs `legion doctor`). Then pull the config with `wsl -d legion -- bash -lc "git -C ~/wire-legion-config pull"`.
+   - Open phone access: `tailscale serve --bg --tcp 2222 tcp://localhost:22` (undo with `tailscale serve reset` when you're back).
 3. Set the desktop's power settings so it doesn't sleep on AC (step 1), and set up auto sign-in if it may reboot while you're away.
-4. From your phone, check that Termius reaches `legion-desktop`.
+4. From your phone, check that Termius reaches `legion-desktop` on port 2222.
 5. Phase 2: `legion resume --takeover` moves the paused tasks over.
 
 When you're back: `Disable-ScheduledTask -TaskName "Legion keepalive"`, comment `vmIdleTimeout` out again, then `wsl --shutdown`.

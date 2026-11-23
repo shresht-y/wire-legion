@@ -31,6 +31,7 @@ legion doctor                    # checks claude, hcom, herdr, git, gh
 legion init-config ~/wire-legion-config
 ```
 Host setup (WSL2 on Windows, Tailscale, herdr, hcom): [docs/host-setup.md](docs/host-setup.md).
+Developing Wire Legion (write on the desktop, deploy to the laptop): [docs/development.md](docs/development.md).
 
 ## Running one loop by hand
 ```bash

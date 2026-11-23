@@ -9,7 +9,7 @@ import pytest
 from wire_legion.backends import AgentHandle, WaitResult
 from wire_legion.backends import hcom as hcom_mod
 from wire_legion.backends._proc import BackendError
-from wire_legion.backends.hcom import HcomBackend, sum_usage
+from wire_legion.backends.hcom import HcomBackend, sum_cost_state, sum_usage
 
 LAUNCH = {"action": "launch", "background": False, "batch_id": "6ddb45bd", "errors": [], "failed": 0, "launched": 1,
           "log_files": [], "names": ["vela"], "readiness": None, "requested": 1, "tag": "p0", "tool": "claude"}
@@ -33,14 +33,14 @@ class FakeHcom:
         self.calls.append(cmd)
         key = {"claude": "launch", "transcript": "transcript", "term": "term", "kill": "kill"}.get(cmd[1])
         if cmd[1] == "events":
-            key = "wait" if "--idle" in cmd else "latest"
+            key = "wait" if "--idle" in cmd else "sessions" if "--agent" in cmd else "latest"
         code, out = self.answers.get(key, (0, ""))
         if check and code != 0:
             raise BackendError(f"{cmd[1]} failed")
         return subprocess.CompletedProcess(cmd, code, stdout=out, stderr="")
 
     def call(self, sub):
-        return next(c for c in self.calls if c[1] == sub and (sub != "events" or "--idle" in c))
+        return next(c for c in self.calls if c[1] == sub and (sub != "events" or "--agent" in c or "--idle" in c))
 
 
 @pytest.fixture
@@ -105,15 +105,77 @@ def test_wait_detects_usage_limit_on_screen(fake):
     assert HcomBackend().wait(AgentHandle("vela", {"after_id": 0}), 5) == WaitResult.USAGE_LIMIT
 
 
-def test_tokens_sums_usage_over_every_exchange(fake):
-    f = fake(transcript=(0, json.dumps(TRANSCRIPT * 2)))
-    assert HcomBackend().tokens(AgentHandle("vela")) == 2 * (4 + 278 + 58694 + 23212)
+def status_event(event_id, session):
+    return json.dumps({"data": {"context": "", "session": session, "status": "listening"}, "id": event_id,
+                       "instance": "vela", "ts": "2026-11-23T19:26:27", "type": "status"})
+
+
+# A `cost-state` record as Claude Code writes it on exit (values from a real run with one subagent).
+COST_STATE = {"type": "cost-state", "sessionId": "s1", "totalCostUSD": 0.34, "modelUsage": {
+    "claude-haiku-5-5": {"inputTokens": 1217, "outputTokens": 20, "thinkingTokens": 0,
+                         "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.0001},
+    "claude-opus-5-5": {"inputTokens": 6, "outputTokens": 229, "thinkingTokens": 100,
+                        "cacheReadInputTokens": 68592, "cacheCreationInputTokens": 52556,
+                        "cacheCreationEphemeral1hInputTokens": 52556, "costUSD": 0.34}}}
+COST_STATE_TOTAL = 1217 + 20 + 6 + 229 + 68592 + 52556
+
+
+def write_session(claude_dir, session, *records):
+    path = claude_dir / "projects" / "-home-legion-work" / f"{session}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps({"type": "user", "message": "hi"})] + [json.dumps(r) for r in records]
+    path.write_text("\n".join(lines) + "\n")
+
+
+def backend(tmp_path):
+    return HcomBackend(claude_dir=tmp_path, cost_state_wait_s=0, sleep=lambda s: None)
+
+
+def test_tokens_counts_everything_claude_code_recorded(fake, tmp_path):
+    early = {**COST_STATE, "modelUsage": {"claude-opus-5-5": {"inputTokens": 1, "outputTokens": 1}}}
+    write_session(tmp_path, "s1", early, COST_STATE)  # the last record is the running total
+    f = fake(sessions=(0, status_event(30, "s1") + "\n" + status_event(31, "s1") + "\n"))
+    assert backend(tmp_path).tokens(AgentHandle("vela", {"after_id": 22})) == COST_STATE_TOTAL
+    cmd = f.call("events")
+    assert cmd[cmd.index("--agent") + 1] == "vela" and cmd[cmd.index("--sql") + 1] == "id > 22"
+    assert not any(c[1] == "transcript" for c in f.calls)
+
+
+def test_tokens_adds_up_every_session(fake, tmp_path):
+    write_session(tmp_path, "s1", COST_STATE)
+    write_session(tmp_path, "s2", COST_STATE)
+    fake(sessions=(0, status_event(30, "s1") + "\n" + status_event(40, "s2") + "\n"))
+    assert backend(tmp_path).tokens(AgentHandle("vela", {"after_id": 0})) == 2 * COST_STATE_TOTAL
+
+
+def test_tokens_falls_back_to_transcript_without_cost_state(fake, tmp_path):
+    write_session(tmp_path, "s1")  # e.g. the process was killed hard
+    f = fake(sessions=(0, status_event(30, "s1")), transcript=(0, json.dumps(TRANSCRIPT * 2)))
+    assert backend(tmp_path).tokens(AgentHandle("vela", {"after_id": 0})) == 2 * (4 + 278 + 58694 + 23212)
     assert f.call("transcript")[2:4] == ["vela", "1-"]
 
 
-def test_tokens_is_zero_when_no_transcript(fake):
-    fake(transcript=(1, ""))
-    assert HcomBackend().tokens(AgentHandle("vela")) == 0
+def test_tokens_waits_for_cost_state_written_on_exit(fake, tmp_path):
+    fake(sessions=(0, status_event(30, "s1")))
+    naps = []
+
+    def nap(seconds):
+        naps.append(seconds)
+        write_session(tmp_path, "s1", COST_STATE)  # Claude Code finishes exiting
+
+    b = HcomBackend(claude_dir=tmp_path, cost_state_wait_s=5, sleep=nap)
+    assert b.tokens(AgentHandle("vela", {"after_id": 0})) == COST_STATE_TOTAL
+    assert len(naps) == 1
+
+
+def test_tokens_is_zero_when_nothing_is_recorded(fake, tmp_path):
+    fake(sessions=(0, ""), transcript=(1, ""))
+    assert backend(tmp_path).tokens(AgentHandle("vela")) == 0
+
+
+def test_sum_cost_state_counts_thinking_once():
+    assert sum_cost_state(COST_STATE) == COST_STATE_TOTAL  # thinkingTokens is inside outputTokens
+    assert sum_cost_state({"modelUsage": None}) == 0
 
 
 def test_sum_usage_ignores_reasoning_and_bad_shapes():

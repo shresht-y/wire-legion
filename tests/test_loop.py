@@ -203,3 +203,15 @@ def test_invalid_status_is_continue(tmp_path, bad):
     driver.prepare()
     (driver.control / "status.json").write_text(bad)
     assert driver._read_status()["state"] == "continue"
+
+
+def test_tokens_are_read_after_the_agent_stops(tmp_path):
+    # Claude Code writes its complete usage totals when it exits, so the driver must stop first.
+    driver, backend = make_driver(tmp_path, steps=[(WaitResult.IDLE, DONE, 100)], commits=["c0", "c1"], failures=[[]])
+    order = []
+    wait, tokens, stop = backend.wait, backend.tokens, backend.stop
+    backend.wait = lambda a, t: (order.append("wait"), wait(a, t))[1]
+    backend.tokens = lambda a: (order.append("tokens"), tokens(a))[1]
+    backend.stop = lambda a: (order.append("stop"), stop(a))[1]
+    driver.run()
+    assert order == ["wait", "stop", "tokens"]

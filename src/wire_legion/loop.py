@@ -132,9 +132,10 @@ class LoopDriver:
             )
             try:
                 waited = self.backend.wait(agent, self.spec.iteration_timeout_min * 60)
-                tokens = self.backend.tokens(agent)
             finally:
                 self.backend.stop(agent)
+            # After stop: Claude Code writes its full usage totals (side calls and subagents included) on exit.
+            tokens = self.backend.tokens(agent)
 
             if waited == WaitResult.USAGE_LIMIT:
                 usage_waits += 1

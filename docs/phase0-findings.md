@@ -17,7 +17,7 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 | Desktop: SSH and mosh over mirrored networking + Tailscale on Windows | **N/A** | Desktop host only. |
 | `hcom claude … --json`: which field holds the agent name | **PASS** | The name is in **`names[0]`**: `{"action":"launch","batch_id":"…","errors":[],"failed":0,"launched":1,"log_files":[],"names":["hana"],"readiness":null,"requested":1,"tag":"p0","tool":"claude"}`. `launched` is a **count**, not a list. `hcom list` shows the agent as `p0-hana` (tag prefix); `hcom kill hana` accepted the bare name. The original `HcomBackend.start` didn't read `names` (fixed; see Backend changes). |
 | `hcom events --idle <name> --wait N`: exit code on idle and on timeout | **PASS** | Idle: exits **0** and prints the matching status event, e.g. `{"data":{"context":"","session":"…","status":"listening"},"id":11,"instance":"vela","ts":"…","type":"status"}`. Timeout: prints `{"timed_out":true}` and exits **1** (seen for a nonexistent name, and for an agent stuck at the trust prompt with `--wait 180`, `15` and `10`, each returning right at the limit). **It matches history; see below.** |
-| `hcom transcript <name> --detailed --json`: where token counts appear | **PASS** | A JSON **array of exchanges**, each `{action, edits, ended_on_error, errors, files, position, timestamp, tools, usage, user}`. Tokens are in `usage`: `{"input":4,"output":278,"cache_read":58694,"cache_write":23212,"reasoning":131}`. No key ends in `tokens`, so the original `sum_token_fields` returned 0 (fixed; see Backend changes). By default it covers only the **last 10 exchanges** (`--last N`, or a range such as `1-`, for all). With no transcript yet: exit 1, `No model transcript is registered for <name>`. |
+| `hcom transcript <name> --detailed --json`: where token counts appear | **PASS** | A JSON **array of exchanges**, each `{action, edits, ended_on_error, errors, files, position, timestamp, tools, usage, user}`. Tokens are in `usage`: `{"input":4,"output":278,"cache_read":58694,"cache_write":23212,"reasoning":131}`. No key ends in `tokens`, so the original `sum_token_fields` returned 0 (fixed; see Backend changes). By default it covers only the **last 10 exchanges** (`--last N`, or a range such as `1-`, for all). With no transcript yet: exit 1, `No model transcript is registered for <name>`. It covers only the main conversation, so the backend now counts tokens from Claude Code's `cost-state` instead (see Backend changes). |
 
 ## Tool versions
 
@@ -87,7 +87,24 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 - `wait` runs `hcom events --idle <name> --sql "id > <that id> AND json_extract(data, '$.context') != 'start'" --wait N`.
   It reads a timeout from `{"timed_out":true}` in the output, not from the exit code or elapsed time.
   Both `--sql` conditions were checked on a live agent: `id > <start event>` waited for the real finish, and the `context != 'start'` filter skipped the start event.
-- `tokens` reads `hcom transcript <name> 1- --detailed --json` (every exchange, not the last 10) and sums `usage.input + output + cache_read + cache_write`. `reasoning` is left out, on the assumption that thinking is already counted in `output`.
+- `tokens` counts **everything that uses the plan's 5-hour and weekly limits** (owner's decision): every token type, every model, every API call. Its source is Claude Code's own `cost-state` record in `~/.claude/projects/*/<session>.jsonl` (or under `$CLAUDE_CONFIG_DIR`). It sums `inputTokens + outputTokens + cacheReadInputTokens + cacheCreationInputTokens` over every model in `modelUsage`, for every session id the agent's status events name.
+  `thinkingTokens` is not added again: it is a subset of `outputTokens`. The per-call `output_tokens_details.thinking_tokens` (201) sits inside `output_tokens` (282).
+  If a session has no `cost-state` record (the process was killed hard), it falls back to `hcom transcript <name> 1- --detailed --json`, which is a lower bound.
+- The driver (`loop.py`) now reads tokens **after** stopping the agent. Claude Code writes `cost-state` only when it exits: 0 records while the agent sat idle, 1 after `hcom kill`. `tokens` polls for up to 15 s for it.
 
-Live check with the real backend: an agent told to `sleep 8` and then say hi. `wait` returned `idle` after 17.6 s, and `tokens` returned 135,867.
-**Budget note:** `cache_read` dominates. A trivial one-exchange run is about 82k–136k tokens, so the default `token_budget` of 400,000 per loop will trip within a few iterations. Decide whether the budget should count `cache_read` (cheap re-reads of the same context) before the pilot.
+Why not hcom's transcript: it matches Claude Code's per-call `usage` exactly for the main conversation, but it misses everything else.
+
+| Run | hcom transcript (main conversation) | `cost-state` (everything) | What the transcript missed |
+|---|---|---|---|
+| `lezu` (sleep 8, say hi) | 136,375 | 184,644 | more Opus input/cache read, Haiku session title (1,185 in / 23 out) |
+| `lori` (one subagent) | 89,784 | 122,620 | the subagent's 31,520 cache write and output, Haiku title |
+| `rezo` (one subagent, real backend, driver order) | 89,766 | **122,305** (what `tokens` returned) | the same |
+
+**Budget note:** with everything counted, even a trivial run is about 120k–185k tokens, mostly `cache_read`. So the default `token_budget` of 400,000 per loop will trip within 2–3 iterations. Raise it to a level that fits a real task before the pilot.
+
+## Found while checking subagent usage: idle does not always mean done
+
+When an agent starts a subagent, Claude Code runs it **in the background** by default: the tool result was "Async agent launched", and the subagent's `meta.json` has `"requestShape":"background"`.
+The main agent then **ends its turn** to wait ("I've started the subagent. Once it finishes I'll post its result in hcom."), and hcom reports `listening`.
+`HcomBackend.wait` returns `idle` at that point, and the driver stops the agent. In the `rezo` run that killed the subagent 1.4 s in, after one API call, and the agent never sent its message.
+So any iteration in which an agent uses a background subagent ends early. Before the pilot, either turn background subagents off in the per-task settings, or have `wait` keep waiting while a subagent is still running.

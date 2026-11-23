@@ -16,8 +16,8 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 | Keepalive: running after a reboot plus auto sign-in | **PENDING** | Needs step 1 (power, Autologon) and a reboot. Check `wsl -l -v` and `systemctl --user status herdr` afterwards. |
 | Desktop: SSH and mosh over mirrored networking + Tailscale on Windows | **N/A** | Desktop host only. |
 | `hcom claude … --json`: which field holds the agent name | **PASS** | The name is in **`names[0]`**: `{"action":"launch","batch_id":"…","errors":[],"failed":0,"launched":1,"log_files":[],"names":["hana"],"readiness":null,"requested":1,"tag":"p0","tool":"claude"}`. `launched` is a **count**, not a list. `hcom list` shows the agent as `p0-hana` (tag prefix); `hcom kill hana` accepted the bare name. **`HcomBackend.start` doesn't read `names`, so it raises "returned no agent name" today.** |
-| `hcom events --idle <name> --wait N`: exit code on idle and on timeout | **PARTIAL** | Timeout: prints `{"timed_out":true}` on stdout and exits **1**. Seen for a nonexistent name and for a real agent that never reached idle (`--wait 180`, `15`, `10`; each returned right at the limit). Exit code on idle: **not seen yet**, because the test agent stopped at Claude Code's folder-trust prompt (see below). |
-| `hcom transcript <name> --detailed --json`: where token counts appear | **PENDING** | For the agent stuck at the trust prompt: exit 1, `No model transcript is registered for hana`. Needs an agent that actually runs. |
+| `hcom events --idle <name> --wait N`: exit code on idle and on timeout | **PASS** | Idle: exits **0** and prints the matching status event, e.g. `{"data":{"context":"","session":"…","status":"listening"},"id":11,"instance":"vela","ts":"…","type":"status"}`. Timeout: prints `{"timed_out":true}` and exits **1** (seen for a nonexistent name, and for an agent stuck at the trust prompt with `--wait 180`, `15` and `10`, each returning right at the limit). **It matches history; see below.** |
+| `hcom transcript <name> --detailed --json`: where token counts appear | **PASS** | A JSON **array of exchanges**, each `{action, edits, ended_on_error, errors, files, position, timestamp, tools, usage, user}`. Tokens are in `usage`: `{"input":4,"output":278,"cache_read":58694,"cache_write":23212,"reasoning":131}`. **No key ends in `tokens`, so `sum_token_fields` returns 0 on this output.** By default it covers only the **last 10 exchanges** (`--last N`, or a range such as `1-`, for all). With no transcript yet: exit 1, `No model transcript is registered for <name>`. |
 
 ## Tool versions
 
@@ -51,7 +51,7 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 7. **Agent tools: installed; Claude Code logged in.** `/sandbox` result not recorded here. `herdr integration install claude` added a SessionStart hook to `~/.claude/settings.json`; `denyInsteadOfPrompting: true` was merged into the same file rather than overwriting it. hcom: `herdr` preset listed and set; `auto_subscribe` = `blocked,stopped,collision`.
 8. **herdr service: PASS.** Linger enabled; `herdr.service` is active (user unit).
 9. **Install the legion: PARTIAL.** Both repos are private, so they can't be cloned until `gh auth login` is done in the distro. To get `legion doctor` running, `~/legion/wire-legion` was seeded from a git bundle of `main` (origin set to the GitHub URL, so `git pull` works after `gh auth login`). `uv tool install --editable` and `legion doctor` passed. The config repo isn't cloned yet.
-10. **End-to-end check: PARTIAL.** `hcom claude --terminal herdr` launched an agent into a herdr pane once a workspace existed. It stopped there, at the trust prompt (see Blockers). SSH and attaching over Tailscale need authorized keys first.
+10. **End-to-end check: PARTIAL.** Inside the distro, `hcom claude --terminal herdr --hcom-prompt "say hi in hcom, then stop"` opened a herdr pane, the agent sent "hi" over hcom, went idle, and `hcom kill` closed the pane. This needed a herdr workspace and a trusted folder first (see Blockers). SSH and attaching over Tailscale need authorized keys first.
 11. **Backup: PENDING.** Do this once steps 1–10 pass.
 
 ## Blockers found running the step 10 pilot
@@ -63,7 +63,15 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 - **Claude Code's folder-trust prompt blocks unattended launches.** Even with `HCOM_AUTO_TRUST_WORKSPACE=true` (hcom's default), the agent launched with `--dir ~/phase0-test` stopped at "Is this a project you created or one you trust?". It never processed the prompt, so it would sit there until the iteration timeout.
   While it was stuck there, `hcom list` showed it as `listening`, but `hcom events --idle` did not fire.
   So every directory the legion launches agents into must be trusted first. Simplest: a human runs `claude` once in each one and accepts. Deciding whether `legion` should do this itself is a design question for the plan, not something to settle here.
-  Rerun the pilot after trusting `~/phase0-test` to fill in the idle exit code and transcript token fields.
+  After the owner trusted `~/phase0-test` by hand, the same launch ran to completion.
+- **`hcom events --idle` returns on the launch-time `listening` event, before the agent has done anything.**
+  Status events for one run (`--full`): `#5 listening (context "start")` → `#6 active ("prompt")` → `#9 active ("tool:Bash")` → `#11 listening ("")`.
+  `--idle vela --wait 180` started right after launch and returned **in 2 s with event #5**, the start event, not the real finish.
+  Run again after the agent had finished, it returned **at once, again with #5**. So it matches the event history, not only new events.
+  `--idle vela --after <now>` correctly waited for #11.
+  So `HcomBackend.wait` as written would treat every iteration as finished the moment it launches. It needs to ignore `context == "start"`, or wait with `--after`/`--sql` from a point after the `active`/`prompt` event.
+  `--after` on its own, from launch time, isn't enough: #5 is after launch too.
+- Event timestamps: streamlined output has `ts` like `2026-11-23T19:26:21` (UTC, no zone); `--full` has `2026-11-23T19:26:21.378778+00:00`.
 
 ## Notes for the guide and the code
 
@@ -71,4 +79,3 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 - **Docker Desktop is installed on this laptop** (its `docker-desktop` distro exists). `.wslconfig` limits apply to it too. The legion uses its own Docker Engine inside `legion`, as the guide says.
 - **Distro hostname** follows the Windows computer name. Only the Tailscale name (`legion-laptop`) is set by the guide.
 - **`hcom events --idle` on timeout** prints `{"timed_out":true}` on stdout and exits 1. `HcomBackend.wait` decides timeout by elapsed time; checking for `timed_out` in the output would be more robust.
-- **Open question for the pilot:** `hcom events` queries the event history. Check whether `--idle <name> --wait N` returns at once on an *earlier* `listening` event for that agent (for example the one right after launch, before the prompt is processed), or only waits for a new one. If it matches history, `wait` needs `--after <launch time>`.

@@ -11,7 +11,7 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 | Item | Status | Result |
 |---|---|---|
 | `wsl --install -d Ubuntu-24.04 --name legion` | **PASS** | Worked as written after `wsl --update` (WSL 3.0.5). The import route was not needed. `--no-launch` also works with `--name`. |
-| `conhost --headless` keeps the keepalive window hidden | **PASS** | No process in the keepalive tree (`conhost` → `wsl.exe` → `wslhost`) owns a window. Confirm by eye that nothing flashed at logon. |
+| `conhost --headless` keeps the keepalive window hidden | **PASS** | No process in the keepalive tree (`conhost` → `wsl.exe` → `wslhost`) owns a window. After the reboot the owner saw no window at logon either. |
 | Keepalive: still running after 30 min with no terminals | **PASS, with a caveat** | After 33 min `wsl -l -v` shows `legion` **Running**, and the keepalive's `sleep infinity` had been up 33:20, so the distro never restarted. Caveat: setup commands were still running in the distro for the first ~20 min, so only the last ~13 min were truly idle. Rerun once with nothing touching WSL (overnight is easiest). |
 | Keepalive: running after a reboot plus auto sign-in | **PASS** | Windows booted at 16:04:22 and signed in on its own. The keepalive task ran at 16:04:46 and `legion` was **Running** before anything else touched WSL. Inside: systemd `running`, `herdr.service` active from 16:04:59 with its `legion` workspace intact, sshd, Docker and Tailscale (`legion-laptop`) up, linger on. |
 | Desktop: SSH and mosh over mirrored networking + Tailscale on Windows | **N/A** | Desktop host only. |

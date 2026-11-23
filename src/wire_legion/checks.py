@@ -32,6 +32,18 @@ def git_head(worktree: Path) -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
+def git_common_dir(worktree: Path) -> Path | None:
+    """The .git directory commits are written to; for a linked worktree it is the main repo's, outside the worktree."""
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=worktree, capture_output=True, text=True)
+    except OSError:  # no such directory, or no git
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    path = Path(proc.stdout.strip())
+    return (path if path.is_absolute() else worktree / path).resolve()
+
+
 def exclude_from_git(worktree: Path, entry: str) -> None:
     """Add an entry to the worktree's info/exclude (works for linked worktrees too)."""
     proc = subprocess.run(["git", "rev-parse", "--git-path", "info/exclude"], cwd=worktree, capture_output=True, text=True)

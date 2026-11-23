@@ -118,3 +118,43 @@ def test_rate_limits_status_line_ignores_payloads_without_limits(tmp_path):
         subprocess.run([sys.executable, str(HOOKS / "rate_limits.py")], input=raw, capture_output=True, text=True,
                        check=True)
     assert not (tmp_path / ".legion" / "ratelimits.json").exists()
+
+
+def test_the_sandbox_has_no_escape_hatch():
+    s = render_settings(make_spec(), Path("/home/legion/wt"), Path("/home/legion/cfg/tasks/1/settings.json"),
+                        linux_sandbox=True, python="python3")
+    sandbox, allow = s["sandbox"], s["permissions"]["allow"]
+    assert sandbox["allowUnsandboxedCommands"] is False
+    assert sandbox["failIfUnavailable"] is True
+    assert "autoAllowBashIfSandboxed" not in sandbox  # sandboxed commands still need an allow rule
+    # Only the trusted tools that need more than the worktree run outside it, and only as already allowed.
+    excluded = sandbox["excludedCommands"]
+    assert {"hcom send *", "gh pr create *", "git push origin legion/*"} <= set(excluded)
+    assert all(f"Bash({pattern})" in allow for pattern in excluded)
+    assert not any(p.startswith(("git commit", "git add", "npm")) for p in excluded)
+    assert "filesystem" not in sandbox
+
+
+def test_the_sandbox_may_write_the_main_repos_git_dir():
+    s = render_settings(make_spec(), Path("/home/legion/wt"), Path("/home/legion/cfg/tasks/1/settings.json"),
+                        linux_sandbox=True, python="python3", extra_write=[Path("/home/legion/repos/demo/.git")])
+    assert s["sandbox"]["filesystem"]["allowWrite"] == [str(Path("/home/legion/repos/demo/.git"))]
+    assert "Edit(//**/.git/hooks/**)" in s["permissions"]["deny"]  # merged into the sandbox's denyWrite
+
+
+def test_no_sandbox_settings_off_linux():
+    s = render_settings(make_spec(), Path("/w"), Path("/s.json"), linux_sandbox=False, python="python3")
+    assert "sandbox" not in s
+
+
+def test_git_common_dir_of_a_linked_worktree(tmp_path):
+    from wire_legion.checks import git_common_dir
+
+    repo, wt = tmp_path / "repo", tmp_path / "wt"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run([*git, "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "init"], check=True)
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "legion/1-x", str(wt)], check=True)
+    assert git_common_dir(wt) == (repo / ".git").resolve()
+    assert git_common_dir(repo) == (repo / ".git").resolve()
+    assert git_common_dir(tmp_path / "missing") is None

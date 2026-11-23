@@ -19,7 +19,7 @@ from typing import Callable
 
 from wire_legion.backends import AgentBackend, WaitResult
 from wire_legion.breaker import BreakerConfig, CircuitBreaker, IterationResult
-from wire_legion.checks import exclude_from_git, git_head, run_checks
+from wire_legion.checks import exclude_from_git, git_common_dir, git_head, run_checks
 from wire_legion.guardrails import CONTROL_DIR, write_settings
 from wire_legion.paths import loops_dir
 from wire_legion.spec import TaskSpec
@@ -85,9 +85,11 @@ class LoopDriver:
             shutil.copyfile(saved_progress, progress)
         elif not progress.exists():
             progress.write_text(f"# Progress: {self.spec.project} #{self.spec.issue} ({self.spec.loop})\n", encoding="utf-8")
+        git_dir = git_common_dir(self.worktree)
         settings = write_settings(
             self.spec, self.worktree, self.task_dir / "settings.json",
             linux_sandbox=self.linux_sandbox, tool_cap=self.tool_cap,
+            extra_write=[git_dir] if git_dir else None,
         )
         self._write_prompt()
         return settings

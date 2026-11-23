@@ -5,7 +5,7 @@ The base rules live in guardrails/legion-settings.base.json. Per task we add:
 - allow rules for the spec's check commands,
 - PreToolUse hooks (command checks, tool-call cap) with absolute paths,
 - a status-line command that records the plan's usage-limit windows for the driver,
-- the OS sandbox on Linux.
+- the OS sandbox on Linux, with no way for the agent to switch it off for a command.
 """
 
 from __future__ import annotations
@@ -19,6 +19,10 @@ from wire_legion.spec import TaskSpec
 
 CONTROL_DIR = ".legion"  # inside the worktree; excluded from git
 READ_ONLY_CONTROL_FILES = ("spec.json", "prompt.md", "ratelimits.json")
+# Allowed commands that need more than the worktree (hcom's database in ~/.hcom, gh's config and the network,
+# git push's network and credentials) run outside the sandbox by configuration. Taken from the allow rules,
+# so the two stay in step; Claude Code still checks them against the permission rules.
+UNSANDBOXED_PREFIXES = ("hcom ", "gh ", "git push ")
 
 
 def abs_rule_path(path: Path | str) -> str:
@@ -39,6 +43,7 @@ def render_settings(
     linux_sandbox: bool | None = None,
     python: str | None = None,
     tool_cap: int = 150,
+    extra_write: list[Path] | None = None,
 ) -> dict:
     base = json.loads((guardrails_dir() / "legion-settings.base.json").read_text(encoding="utf-8"))
     perms = base["permissions"]
@@ -74,8 +79,24 @@ def render_settings(
     if linux_sandbox is None:
         linux_sandbox = sys.platform.startswith("linux")
     if linux_sandbox:
-        base["sandbox"] = {"enabled": True, "failIfUnavailable": True}
+        base["sandbox"] = {
+            "enabled": True,
+            "failIfUnavailable": True,
+            # Without this an agent can re-run any allowed command with `dangerouslyDisableSandbox`.
+            "allowUnsandboxedCommands": False,
+            "excludedCommands": unsandboxed_commands(perms["allow"]),
+        }
+        if extra_write:  # e.g. the main repo's .git, where a linked worktree's commits go
+            base["sandbox"]["filesystem"] = {"allowWrite": [str(p) for p in extra_write]}
     return base
+
+
+def unsandboxed_commands(allow_rules: list[str]) -> list[str]:
+    patterns = []
+    for rule in allow_rules:
+        if rule.startswith("Bash(") and rule.endswith(")") and rule[5:].startswith(UNSANDBOXED_PREFIXES):
+            patterns.append(rule[5:-1])
+    return patterns
 
 
 def write_settings(spec: TaskSpec, worktree: Path, settings_path: Path, **kwargs) -> Path:

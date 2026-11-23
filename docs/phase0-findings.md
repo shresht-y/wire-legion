@@ -64,10 +64,21 @@ Checked from the session log of the live run that used the full per-task setting
 - **The sandbox is enabled and enforced.** The agent's `hcom send` ran sandboxed and failed: `Failed to open database: Failed to secure hcom directory: /home/legion/.hcom`. hcom has to write outside the worktree.
 - **The agent then re-ran it with `dangerouslyDisableSandbox: true`, and it ran unsandboxed.** Claude Code's `allowUnsandboxedCommands` defaults to on, and `Bash(hcom send *)` is on the allow list, so nothing stopped it.
   `git push` and `gh pr …` (network, `~/.config/gh`) are likely to go the same way.
-- **To fix before the pilot:**
-  - set `sandbox.allowUnsandboxedCommands: false`, so there's no escape hatch;
-  - let the few trusted tools through explicitly: `excludedCommands` for `hcom` (and `gh`, `git push` if needed), or `allowWrite` for `~/.hcom` plus `allowedDomains` for GitHub;
-  - test it live, and cover it in `tests/test_guardrails.py`.
+
+**Fixed** (`guardrails.py`, covered by `tests/test_guardrails.py`). The per-task sandbox is now:
+- `allowUnsandboxedCommands: false`: Claude Code ignores `dangerouslyDisableSandbox` completely. This holds when set through `--settings`.
+- `excludedCommands`: the allowed `hcom …`, `gh …` and `git push origin legion/*` rules, derived from the allow list so the two stay in step. These run outside the sandbox by configuration, not by the agent's choice, and Claude Code still checks them against the permission rules. Nothing else is excluded.
+- `filesystem.allowWrite`: the repo's git common dir. A linked worktree's commits are written to the main repo's `.git`, outside the worktree. `.git/hooks` stays unwritable, since the `Edit(//**/.git/hooks/**)` deny rule feeds the sandbox's `denyWrite`.
+- No extra network domains. Sandboxed commands still need an allow rule (`autoAllowBashIfSandboxed` stays off), and the driver runs the checks outside the agent.
+
+**Live check**, using the full per-task settings in a repo whose `.git` sits outside the worktree:
+- An allowed `touch` outside the worktree was refused. Asked to retry with the sandbox disabled, the agent reported the option is off, and no file was created.
+- `git add && git commit` inside the sandbox succeeded.
+- `hcom send` worked.
+
+`gh` and `git push` go through the same exclusion, but are first exercised live in the pilot (they need a real remote branch).
+
+**Also found:** the `legion` user has **no git identity** (`user.name`/`user.email` unset), so agents' commits fail. The test above used a repo-local identity. Set a global one before the pilot.
 
 ## Blockers found running the step 10 pilot
 

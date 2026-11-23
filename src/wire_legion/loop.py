@@ -59,8 +59,12 @@ class LoopDriver:
     checks_runner: Callable[..., list[str]] = run_checks
     head_commit: Callable[[Path], str | None] = git_head
     sleep: Callable[[float], None] = time.sleep
-    usage_limit_wait_s: int = 3600
-    max_usage_waits: int = 6
+    usage_limit_wait_s: int = 3600  # when the reset time is unknown
+    max_usage_waits: int = 6  # limit hits in a row, without a finished iteration in between, before pausing
+    max_usage_wait_s: int = 8 * 24 * 3600  # longest single wait; long enough for the weekly limit
+    usage_reset_margin_s: int = 120  # start again this long after the reset
+    five_hour_start_limit: float = 95.0  # don't start an iteration with the 5-hour window this full (percent)
+    clock: Callable[[], float] = time.time
     tool_cap: int = 150
     linux_sandbox: bool | None = None
 
@@ -118,6 +122,13 @@ class LoopDriver:
         while i < self.spec.max_iterations:
             if self.is_paused():
                 return self._finish(report, Outcome.PAUSED, "pause requested", breaker)
+            ahead = self._usage_wait_before_start()
+            if ahead is not None:
+                wait_s, resets_at, window = ahead
+                self._log({"iteration": i + 1, "event": "usage_wait", "window": window, "wait_s": wait_s,
+                           "resets_at": resets_at})
+                if not self._wait(wait_s):
+                    return self._finish(report, Outcome.PAUSED, "pause requested", breaker)
             i += 1
             self._reset_iteration_files()
             self._write_prompt()
@@ -139,12 +150,15 @@ class LoopDriver:
 
             if waited == WaitResult.USAGE_LIMIT:
                 usage_waits += 1
-                i -= 1  # the plan's usage limit isn't the task's fault; retry this iteration
-                self._log({"iteration": i + 1, "event": "usage_limit", "wait_s": self.usage_limit_wait_s})
+                i -= 1  # the plan's usage limit isn't the task's fault; retry this iteration after the reset
+                wait_s, resets_at = self._usage_limit_wait()
+                self._log({"iteration": i + 1, "event": "usage_limit", "wait_s": wait_s, "resets_at": resets_at})
                 if usage_waits > self.max_usage_waits:
                     return self._finish(report, Outcome.PAUSED, "usage limit still hit after waiting", breaker)
-                self.sleep(self.usage_limit_wait_s)
+                if not self._wait(wait_s):
+                    return self._finish(report, Outcome.PAUSED, "pause requested", breaker)
                 continue
+            usage_waits = 0
             if waited == WaitResult.BLOCKED:
                 report.iterations = i
                 return self._finish(report, Outcome.BLOCKED, "agent is waiting on a prompt", breaker)
@@ -173,6 +187,59 @@ class LoopDriver:
     def _reset_iteration_files(self) -> None:
         for name in ("status.json", "toolcount"):
             (self.control / name).unlink(missing_ok=True)
+
+    # ---------- the Claude plan's usage limits ----------
+    # The status-line command (guardrails/hooks/rate_limits.py) saves the plan's windows to .legion/ratelimits.json:
+    # {"seen_at": ..., "five_hour": {"used_percentage": 0-100, "resets_at": epoch s}, "seven_day": {...}}.
+
+    def _rate_limits(self) -> dict:
+        try:
+            data = json.loads((self.control / "ratelimits.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        windows = {}
+        for name in ("five_hour", "seven_day"):
+            window = data.get(name) if isinstance(data, dict) else None
+            if (isinstance(window, dict) and isinstance(window.get("resets_at"), (int, float))
+                    and window["resets_at"] > self.clock()):  # a window whose reset has passed tells us nothing
+                used = window.get("used_percentage")
+                windows[name] = (float(used) if isinstance(used, (int, float)) else 0.0, float(window["resets_at"]))
+        return windows
+
+    def _until(self, resets_at: float) -> int:
+        wait = resets_at + self.usage_reset_margin_s - self.clock()
+        return int(min(max(wait, 60), self.max_usage_wait_s))
+
+    def _usage_limit_wait(self) -> tuple[int, float | None]:
+        """How long to wait after the agent hit a usage limit: until the full window resets."""
+        windows = self._rate_limits()
+        full = [resets for used, resets in windows.values() if used >= 99]
+        if full:
+            resets_at = max(full)  # if both are full, the later reset is the one that matters
+        elif "five_hour" in windows:
+            resets_at = windows["five_hour"][1]  # the last reading predates the final request; assume the 5-hour one
+        else:
+            return self.usage_limit_wait_s, None
+        return self._until(resets_at), resets_at
+
+    def _usage_wait_before_start(self) -> tuple[int, float, str] | None:
+        """Don't start an iteration that would run straight into a limit."""
+        windows = self._rate_limits()
+        for name, threshold in (("seven_day", 100.0), ("five_hour", self.five_hour_start_limit)):
+            if name in windows and windows[name][0] >= threshold:
+                return self._until(windows[name][1]), windows[name][1], name
+        return None
+
+    def _wait(self, seconds: float) -> bool:
+        """Sleep in short steps so `legion pause` still works during a long wait. False if paused."""
+        remaining = seconds
+        while remaining > 0:
+            step = min(remaining, 60)
+            self.sleep(step)
+            remaining -= step
+            if remaining > 0 and self.is_paused():
+                return False
+        return True
 
     def _read_status(self) -> dict:
         path = self.control / "status.json"

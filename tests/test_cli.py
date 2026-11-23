@@ -24,3 +24,13 @@ def test_init_config(tmp_path):
 def test_planned_commands_say_so(capsys):
     assert main(["dashboard"]) == 2
     assert "not built yet" in capsys.readouterr().out
+
+
+def test_billing_problems():
+    from wire_legion.cli import billing_problems
+
+    plan = {"authMethod": "claude.ai", "subscriptionType": "pro"}
+    assert billing_problems(plan, {}, {}) == []
+    assert any("ANTHROPIC_API_KEY" in p for p in billing_problems(plan, {"ANTHROPIC_API_KEY": "x"}, {}))
+    assert any("apiKeyHelper" in p for p in billing_problems(plan, {}, {"apiKeyHelper": "/bin/key"}))
+    assert any("not signed in" in p for p in billing_problems({"authMethod": "console"}, {}, {}))

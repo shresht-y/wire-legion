@@ -136,3 +136,29 @@ How Claude Code 2.1.330 logs background work in the session log (`~/.claude/proj
 Live check with the real backend, using the same prompt (background `sleep 20` plus a subagent): `wait` skipped the idles at events #85 and #90. It returned `idle` after 31.7 s, on #95, the idle that followed the agent's hcom message (#94). `tokens` then reported 450,639 for that 4-turn run.
 
 The parsing depends on Claude Code's internal log format, so `legion doctor` now warns when the installed Claude Code isn't 2.1.330, the version it was checked on (`VERIFIED_CLAUDE_VERSION` in `hcom.py`). Not yet checked: what the log shows when a background task is stopped with TaskStop rather than finishing. If no notification is written, a stopped subagent would hold the wait until the timeout.
+
+## Running on the Pro plan only: usage limits, no billed usage
+
+The owner runs the legion on a claude.ai **Pro** subscription, never on billed usage. Checked in the distro:
+- `claude auth status` shows `authMethod: claude.ai` and `subscriptionType: pro`.
+- None of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` or `CLAUDE_CODE_USE_VERTEX` is set, and there is no `apiKeyHelper`.
+- `legion doctor` now prints the sign-in and plan, and fails if any of those billing paths appears.
+- One path it can't see: **usage credits (extra usage)** is an account setting. With it on, work continues past a limit and is billed. Keep it off in claude.ai.
+
+**What happens at a limit (Claude Code 2.1.330):**
+- The agent's screen shows `You've hit your <limit name> · resets <time>`, or `You're out of usage …`.
+- The old `USAGE_LIMIT_PATTERN` (`usage limit|limit reached|limit will reset|resets at \d`) **did not match that**, so a real limit would have looked like a normal finish. The pattern now matches it (tested against those strings).
+- Claude Code has its own wait-and-resume for an open session. It's untested here, because triggering it means spending the plan's quota, and the driver doesn't rely on it.
+
+**Reset times:** Claude Code gives a `statusLine` command `rate_limits.five_hour` and `rate_limits.seven_day`, each `{used_percentage, resets_at}` (epoch seconds), for claude.ai subscribers.
+- The per-task settings now run `guardrails/hooks/rate_limits.py` as the status line. It saves them to `.legion/ratelimits.json`, a read-only control file for the agent, and shows `legion · 5h N% · 7d N%` in the pane.
+- Checked live with the full per-task settings: the pane showed `legion · 5h 54% · 7d 9%`, and the file held both windows with their reset times.
+
+**The driver now:**
+- **At a limit:** waits until the full window's reported reset plus 2 minutes, then retries the iteration. For the weekly limit that can be days. If the reset time is unknown, it falls back to the 60-minute wait.
+- **Before each iteration:** doesn't start one while the 5-hour window is at least 95% used, or the weekly window is full. It waits for the reset first.
+- **During a wait:** sleeps in 1-minute steps, so `legion pause` still stops it.
+- **Pausing for good:** only after 6 limit hits in a row with no finished iteration in between.
+- **Settings:** all of these are in `guardrails/caps.toml` under `[limits]`.
+
+Note: these Phase 0 checks had used 54% of the 5-hour window and 9% of the week by the time of that reading.

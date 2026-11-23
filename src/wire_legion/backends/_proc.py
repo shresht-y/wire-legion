@@ -6,7 +6,11 @@ import re
 import subprocess
 from typing import Any
 
-USAGE_LIMIT_PATTERN = re.compile(r"usage limit|limit reached|limit will reset|resets at \d", re.IGNORECASE)
+# Claude Code's own wording (2.1.330): "You've hit your <limit name> · resets <time>", "You're out of usage …".
+USAGE_LIMIT_PATTERN = re.compile(
+    r"hit your [^\n]{0,40}limit|out of usage|usage limit|limit reached|limit will reset|resets at \d",
+    re.IGNORECASE,
+)
 
 
 class BackendError(RuntimeError):

@@ -339,3 +339,12 @@ def test_other_terminals_leave_herdr_alone(fake):
     start(HcomBackend(terminal="tmux"))
     assert not any(c[0] == "herdr" for c in f.calls)
     assert all(env is None for env in f.envs)
+
+
+def test_usage_limit_pattern_matches_claude_codes_wording():
+    from wire_legion.backends._proc import USAGE_LIMIT_PATTERN
+
+    for text in ("You've hit your session limit · resets 3pm", "You’ve hit your weekly limit · resets Nov 30",
+                 "You're out of usage credits · /usage-credits to buy more", "Claude usage limit reached."):
+        assert USAGE_LIMIT_PATTERN.search(text), text
+    assert not USAGE_LIMIT_PATTERN.search("● I sent hi to the p0 group on hcom.\n❯ ")

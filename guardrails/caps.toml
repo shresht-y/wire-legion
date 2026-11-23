@@ -7,8 +7,12 @@ daily_iteration_budget = 60     # across all loops; the foreman stops dispatchin
 
 [limits]
 tool_calls_per_iteration = 150  # PreToolUse hook cap inside one iteration
-usage_limit_wait_min = 60       # wait this long when the Claude plan's usage limit is hit
-max_usage_waits = 6
+# The Claude plan's usage limits (5-hour and weekly). The legion runs on the plan only, never on billed usage:
+# when a limit is hit it waits until the reset Claude Code reports, then retries the iteration.
+usage_reset_margin_min = 2      # start again this long after the reported reset
+usage_limit_wait_min = 60       # fallback wait when the reset time is unknown
+five_hour_start_limit_percent = 95  # don't start an iteration with the 5-hour window this full
+max_usage_waits = 6             # limit hits in a row with no finished iteration between them, then pause
 
 [breaker]                       # thresholds from frankbria/ralph-claude-code
 no_progress_threshold = 3       # iterations without a new commit (committing loops only)

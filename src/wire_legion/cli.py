@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,34 @@ def load_caps(cfg: Path) -> dict:
     return caps
 
 
+BILLING_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
+               "CLAUDE_CODE_USE_FOUNDRY")
+
+
+def billing_problems(auth: dict, environ, user_settings: dict) -> list[str]:
+    """Anything that would make Claude Code use billed usage instead of the claude.ai plan."""
+    problems = []
+    if auth.get("authMethod") != "claude.ai":
+        problems.append(f"Claude Code is not signed in with a claude.ai plan (auth: {auth.get('authMethod', 'none')}); "
+                        "run `claude` and log in with your subscription")
+    for name in BILLING_ENV:
+        if environ.get(name):
+            problems.append(f"{name} is set: Claude Code would use it instead of your plan, and usage would be billed")
+    if user_settings.get("apiKeyHelper"):
+        problems.append("apiKeyHelper is set in ~/.claude/settings.json: Claude Code would use an API key, "
+                        "and usage would be billed")
+    return problems
+
+
+def _user_claude_settings() -> dict:
+    path = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     ok = True
     print(f"wire-legion {__version__}  (data: {data_dir()})")
@@ -54,6 +83,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         warning = claude_version_warning(version)
         if warning:
             print(f"  WARNING  {warning}")
+        status = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True).stdout
+        try:
+            auth = json.loads(status)
+        except ValueError:
+            auth = {}
+        print(f"  claude sign-in: {auth.get('authMethod', '?')}, plan {auth.get('subscriptionType', '?')}")
+        for problem in billing_problems(auth, os.environ, _user_claude_settings()):
+            print(f"  WARNING  {problem}")
+            ok = False
+        print("  note: keep usage credits (extra usage) off in your claude.ai settings; the legion waits for limit resets")
     if shutil.which("hcom"):
         out = subprocess.run(["hcom", "config", "terminal"], capture_output=True, text=True).stdout
         current = out.strip().splitlines()[0] if out.strip() else "?"
@@ -100,6 +139,7 @@ def cmd_spawn(args: argparse.Namespace) -> int:
         print("the legion is paused (`legion resume` to continue)")
         return 3
     breaker = caps.get("breaker", {})
+    limits = caps.get("limits", {})
     driver = LoopDriver(
         spec=spec,
         task_dir=task_dir,
@@ -111,8 +151,11 @@ def cmd_spawn(args: argparse.Namespace) -> int:
             token_budget=spec.token_budget,
         ),
         is_paused=lambda: (cfg / "PAUSE").exists(),
-        usage_limit_wait_s=caps.get("limits", {}).get("usage_limit_wait_min", 60) * 60,
-        tool_cap=caps.get("limits", {}).get("tool_calls_per_iteration", 150),
+        usage_limit_wait_s=limits.get("usage_limit_wait_min", 60) * 60,
+        usage_reset_margin_s=limits.get("usage_reset_margin_min", 2) * 60,
+        five_hour_start_limit=float(limits.get("five_hour_start_limit_percent", 95)),
+        max_usage_waits=limits.get("max_usage_waits", 6),
+        tool_cap=limits.get("tool_calls_per_iteration", 150),
     )
     report = driver.run()
     print(json.dumps({"outcome": report.outcome.value, "reason": report.reason,

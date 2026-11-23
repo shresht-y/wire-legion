@@ -4,6 +4,7 @@ The base rules live in guardrails/legion-settings.base.json. Per task we add:
 - deny rules for the spec's protected paths and the loop's own control files, as absolute paths,
 - allow rules for the spec's check commands,
 - PreToolUse hooks (command checks, tool-call cap) with absolute paths,
+- a status-line command that records the plan's usage-limit windows for the driver,
 - the OS sandbox on Linux.
 """
 
@@ -17,7 +18,7 @@ from wire_legion.paths import guardrails_dir
 from wire_legion.spec import TaskSpec
 
 CONTROL_DIR = ".legion"  # inside the worktree; excluded from git
-READ_ONLY_CONTROL_FILES = ("spec.json", "prompt.md")
+READ_ONLY_CONTROL_FILES = ("spec.json", "prompt.md", "ratelimits.json")
 
 
 def abs_rule_path(path: Path | str) -> str:
@@ -67,6 +68,8 @@ def render_settings(
             },
         ]
     }
+    # Claude Code hands the status line the plan's 5-hour and weekly usage windows (used %, reset time).
+    base["statusLine"] = {"type": "command", "command": f'"{py}" "{hooks / "rate_limits.py"}"'}
 
     if linux_sandbox is None:
         linux_sandbox = sys.platform.startswith("linux")

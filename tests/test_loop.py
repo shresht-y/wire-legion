@@ -215,3 +215,97 @@ def test_tokens_are_read_after_the_agent_stops(tmp_path):
     backend.stop = lambda a: (order.append("stop"), stop(a))[1]
     driver.run()
     assert order == ["wait", "stop", "tokens"]
+
+
+# ---------- the Claude plan's usage limits: wait for the reset, then carry on ----------
+NOW = 1_800_000_000.0
+
+
+class FakeTime:
+    """A clock that moves forward as the driver sleeps."""
+
+    def __init__(self):
+        self.now = NOW
+        self.slept = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def save_rate_limits(tmp_path, **windows):
+    control = tmp_path / "wt" / ".legion"
+    control.mkdir(parents=True, exist_ok=True)
+    record = {"seen_at": NOW, **{name: {"used_percentage": used, "resets_at": NOW + in_s}
+                                 for name, (used, in_s) in windows.items()}}
+    (control / "ratelimits.json").write_text(json.dumps(record))
+
+
+def limit_then_done(tmp_path, backend, **windows):
+    """The first wait hits the limit; the status line has just recorded the windows."""
+    wait = backend.wait
+
+    def hit(agent, timeout):
+        result = wait(agent, timeout)
+        if result == WaitResult.USAGE_LIMIT:
+            save_rate_limits(tmp_path, **windows)
+        return result
+    backend.wait = hit
+
+
+def logged(tmp_path, event):
+    lines = (tmp_path / "task" / "iterations.jsonl").read_text().splitlines()
+    return [e for e in map(json.loads, lines) if e.get("event") == event]
+
+
+def test_usage_limit_waits_until_the_reported_reset(tmp_path):
+    t = FakeTime()
+    slept = t.slept
+    driver, backend = make_driver(tmp_path, steps=[(WaitResult.USAGE_LIMIT, None, 0), (WaitResult.IDLE, DONE, 10)],
+                                  commits=["c0", "c1"], failures=[[]], sleep=t.sleep, clock=t.clock)
+    limit_then_done(tmp_path, backend, five_hour=(100, 3 * 3600))
+    report = driver.run()
+    assert report.outcome == Outcome.DONE and report.iterations == 1 and len(backend.started) == 2
+    assert sum(slept) == 3 * 3600 + 120 and max(slept) <= 60  # until the reset plus the margin, in short steps
+    assert logged(tmp_path, "usage_limit")[0]["resets_at"] == NOW + 3 * 3600
+
+
+def test_weekly_limit_waits_for_the_weekly_reset(tmp_path):
+    t = FakeTime()
+    slept = t.slept
+    driver, backend = make_driver(tmp_path, steps=[(WaitResult.USAGE_LIMIT, None, 0), (WaitResult.IDLE, DONE, 10)],
+                                  commits=["c0", "c1"], failures=[[]], sleep=t.sleep, clock=t.clock)
+    limit_then_done(tmp_path, backend, five_hour=(100, 3600), seven_day=(100, 3 * 86400))
+    assert driver.run().outcome == Outcome.DONE
+    assert sum(slept) == 3 * 86400 + 120
+
+
+def test_no_new_iteration_when_the_five_hour_window_is_nearly_used(tmp_path):
+    t = FakeTime()
+    slept = t.slept
+    driver, backend = make_driver(tmp_path, steps=[(WaitResult.IDLE, DONE, 10)], commits=["c0", "c1"],
+                                  failures=[[]], sleep=t.sleep, clock=t.clock)
+    save_rate_limits(tmp_path, five_hour=(96, 600), seven_day=(40, 86400))
+    assert driver.run().outcome == Outcome.DONE
+    assert sum(slept) == 600 + 120
+    assert logged(tmp_path, "usage_wait")[0]["window"] == "five_hour"
+
+
+def test_a_window_that_has_already_reset_is_ignored(tmp_path):
+    slept = []
+    driver, _ = make_driver(tmp_path, steps=[(WaitResult.IDLE, DONE, 10)], commits=["c0", "c1"], failures=[[]],
+                            sleep=slept.append, clock=lambda: NOW)
+    save_rate_limits(tmp_path, five_hour=(100, -60))
+    assert driver.run().outcome == Outcome.DONE and slept == []
+
+
+def test_pause_works_during_a_long_usage_wait(tmp_path):
+    slept = []
+    driver, backend = make_driver(tmp_path, steps=[(WaitResult.USAGE_LIMIT, None, 0)], commits=["c0"], failures=[],
+                                  sleep=slept.append, clock=lambda: NOW, is_paused=lambda: len(slept) >= 3)
+    limit_then_done(tmp_path, backend, five_hour=(100, 3 * 3600))
+    report = driver.run()
+    assert report.outcome == Outcome.PAUSED and len(slept) == 3

@@ -91,3 +91,30 @@ def test_tool_cap(tmp_path):
     handoff = {"tool_name": "Write", "tool_input": {"file_path": str(tmp_path / ".legion" / "status.json")},
                "cwd": str(tmp_path)}
     assert run_hook("tool_cap.py", handoff, "2") is None
+
+
+def test_settings_record_rate_limits_through_the_status_line(tmp_path):
+    settings = render_settings(make_spec(), tmp_path / "wt", tmp_path / "settings.json", linux_sandbox=False)
+    assert "rate_limits.py" in settings["statusLine"]["command"]
+    assert any("ratelimits.json" in rule for rule in settings["permissions"]["deny"])
+
+
+def test_rate_limits_status_line_saves_the_plan_windows(tmp_path):
+    (tmp_path / ".legion").mkdir()
+    payload = {"cwd": str(tmp_path), "model": {"id": "claude-opus-5-5"}, "rate_limits": {
+        "five_hour": {"used_percentage": 42.4, "resets_at": 1795480000},
+        "seven_day": {"used_percentage": 12, "resets_at": 1795900000}}}
+    out = subprocess.run([sys.executable, str(HOOKS / "rate_limits.py")], input=json.dumps(payload),
+                         capture_output=True, text=True, check=True).stdout
+    assert "5h 42%" in out and "7d 12%" in out
+    saved = json.loads((tmp_path / ".legion" / "ratelimits.json").read_text())
+    assert saved["five_hour"] == {"used_percentage": 42.4, "resets_at": 1795480000}
+    assert saved["seven_day"]["resets_at"] == 1795900000 and saved["seen_at"] > 0
+
+
+def test_rate_limits_status_line_ignores_payloads_without_limits(tmp_path):
+    (tmp_path / ".legion").mkdir()
+    for raw in ("not json", json.dumps({"cwd": str(tmp_path)})):
+        subprocess.run([sys.executable, str(HOOKS / "rate_limits.py")], input=raw, capture_output=True, text=True,
+                       check=True)
+    assert not (tmp_path / ".legion" / "ratelimits.json").exists()

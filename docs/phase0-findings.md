@@ -100,7 +100,14 @@ Why not hcom's transcript: it matches Claude Code's per-call `usage` exactly for
 | `lori` (one subagent) | 89,784 | 122,620 | the subagent's 31,520 cache write and output, Haiku title |
 | `rezo` (one subagent, real backend, driver order) | 89,766 | **122,305** (what `tokens` returned) | the same |
 
-**Budget note:** with everything counted, even a trivial run is about 120k–185k tokens, mostly `cache_read`. So the default `token_budget` of 400,000 per loop will trip within 2–3 iterations. Raise it to a level that fits a real task before the pilot.
+**Budget:** with everything counted, even a trivial run is about 120k–450k tokens, mostly `cache_read`. The old default `token_budget` of 400,000 per loop would have tripped in the first minute of real work.
+Measured from the `cost-state` totals of 18 real interactive Claude Code sessions on the laptop:
+- median 72M tokens per session, 90th percentile 164M;
+- about 2M tokens per minute of model time;
+- 99% cache reads.
+
+A full 25-minute iteration is therefore about 30M. The default is now **150,000,000 per loop** (about 5 full iterations), in `spec.py`, `breaker.py`, `guardrails/caps.toml` and `templates/spec.json`.
+Revisit it with the pilot's real per-iteration numbers (the `tokens` field in each iteration's log entry).
 
 ## Found while checking subagent usage: idle does not always mean done
 

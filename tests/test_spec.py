@@ -33,3 +33,18 @@ def test_bad_loop_type(tmp_path):
     path.write_text(json.dumps({"loop": "deploy", "project": "p", "goal": "g"}))
     with pytest.raises(SpecError, match="loop must be one of"):
         TaskSpec.load(path)
+
+
+def test_spec_defaults_agree_everywhere():
+    # The defaults are written in four places; keep them in step.
+    import tomllib
+
+    from wire_legion.breaker import BreakerConfig
+    from wire_legion.paths import guardrails_dir
+
+    caps = tomllib.loads((guardrails_dir() / "caps.toml").read_text(encoding="utf-8"))["spec_defaults"]
+    template = json.loads((templates_dir() / "spec.json").read_text(encoding="utf-8"))
+    defaults = TaskSpec(loop="build", project="p", goal="g")
+    for name in ("max_iterations", "iteration_timeout_min", "token_budget"):
+        assert caps[name] == template[name] == getattr(defaults, name), name
+    assert BreakerConfig().token_budget == defaults.token_budget

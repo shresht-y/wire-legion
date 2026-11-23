@@ -17,4 +17,9 @@ same_error_threshold = 5        # identical failing checks in a row
 [spec_defaults]
 max_iterations = 8
 iteration_timeout_min = 25
-token_budget = 400000
+# Per loop. Counts every token that uses the Claude plan's 5-hour and weekly limits: input, output
+# (thinking included), cache reads and cache writes, across all models, subagents and side calls.
+# Cache reads are ~99% of it. Measured: real Claude Code sessions run at ~2M tokens per minute of model
+# time, so a full 25-minute iteration is ~30M. 150M is ~5 full iterations: a normal task fits, and a
+# loop burning full iterations without finishing trips before max_iterations ends it.
+token_budget = 150_000_000

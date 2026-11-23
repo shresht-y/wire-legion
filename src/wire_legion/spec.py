@@ -25,7 +25,9 @@ class TaskSpec:
     context: list[str] = field(default_factory=list)
     max_iterations: int = 8
     iteration_timeout_min: int = 25
-    token_budget: int = 400_000
+    # Per loop, counting every token that uses the Claude plan's limits (cache reads included; they are ~99%).
+    # A full 25-minute iteration is ~30M; 150M is ~5 of them. See guardrails/caps.toml.
+    token_budget: int = 150_000_000
 
     @classmethod
     def from_dict(cls, data: dict) -> "TaskSpec":

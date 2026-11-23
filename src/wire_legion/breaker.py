@@ -20,7 +20,7 @@ class IterationResult:
 class BreakerConfig:
     no_progress_threshold: int = 3
     same_error_threshold: int = 5
-    token_budget: int = 400_000
+    token_budget: int = 150_000_000
 
 
 class CircuitBreaker:

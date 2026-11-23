@@ -1,0 +1,259 @@
+# Host setup: WSL2 on Windows (Phase 0)
+
+The legion runs in its own WSL2 distro, `legion`, on a Windows machine you keep using as normal. Nothing gets wiped.
+The same steps work on both hosts:
+
+| | Old laptop (normal host) | Desktop (vacation host) |
+|---|---|---|
+| `.wslconfig` `memory=` | `12GB` of 16 | `16GB`–`18GB` of 24 |
+| Loops at once | 1–2 | 2–3 |
+| Tailscale | inside the `legion` distro | on Windows, with `networkingMode=mirrored` |
+| sshd port inside the distro | 22 | 2222 (Windows may already use 22) |
+
+About an hour per host. **(Windows)** steps run in an admin PowerShell; **(legion)** steps run inside the distro.
+Items marked **VERIFY** are untested assumptions: record what you see in `docs/phase0-findings.md`.
+
+If WSL2 turns out to be unreliable as a host (it keeps shutting down, or the networking won't cooperate),
+use the [Hyper-V fallback](#fallback-hyper-v-vm) at the end.
+
+---
+
+## 1. Windows settings (Windows)
+
+**Power (laptop):** never sleep on AC, and closing the lid does nothing:
+```powershell
+powercfg /change standby-timeout-ac 0
+powercfg /change hibernate-timeout-ac 0
+powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0
+powercfg /setactive SCHEME_CURRENT
+```
+Then set Windows Update **active hours** (Settings → Windows Update → Advanced options) to cover when you want it running.
+
+**Auto sign-in (laptop):** the keepalive task in step 4 runs at logon, so after a reboot Windows must sign in on its own.
+Use Sysinternals **Autologon** (it stores the password encrypted, unlike `netplwiz`). If the option is missing,
+turn off *Settings → Accounts → Sign-in options → "For improved security, only allow Windows Hello sign-in"* first.
+Trade-off: anyone with physical access to the laptop gets a signed-in session. Keep BitLocker on.
+
+## 2. Create the distro (Windows)
+
+```powershell
+wsl --update
+wsl --install -d Ubuntu-24.04 --name legion
+```
+Create the user `legion` when asked. **VERIFY** `--name` (needs a recent WSL). If it isn't recognised:
+```powershell
+wsl --install -d Ubuntu-24.04 --no-launch
+wsl --export Ubuntu-24.04 $env:TEMP\ubuntu.tar
+wsl --import legion C:\WSL\legion $env:TEMP\ubuntu.tar
+```
+(An imported distro starts as root: create `legion` with `adduser legion && usermod -aG sudo legion` and set it as the default user in step 3.)
+
+`%UserProfile%\.wslconfig` applies to **every** WSL distro on the machine, including any you use yourself:
+```ini
+[wsl2]
+memory=12GB              # desktop: 16GB-18GB
+processors=4
+vmIdleTimeout=-1         # don't shut the VM down when idle
+# desktop only:
+# networkingMode=mirrored
+```
+Run `wsl --shutdown` after changing it.
+
+## 3. Isolate the distro (legion)
+
+`/etc/wsl.conf` (`sudo nano /etc/wsl.conf`):
+```ini
+[boot]
+systemd=true
+
+[automount]
+enabled=false            # agents can't see C:
+
+[interop]
+enabled=false            # agents can't run Windows programs
+appendWindowsPath=false
+
+[user]
+default=legion
+```
+Then from Windows: `wsl --terminate legion`, and open it again with `wsl -d legion`.
+
+Check:
+```bash
+ls /mnt/c          # nothing there (or "No such file or directory")
+cmd.exe            # command not found
+systemctl is-system-running   # "running" or "degraded"
+```
+Disabling interop only stops Linux from launching Windows programs. Windows can still start commands inside the distro, which the keepalive in step 4 relies on.
+
+## 4. Keep it running (Windows)
+
+`vmIdleTimeout=-1` alone isn't reliably enough, so keep a process alive in the distro from a logon task:
+```powershell
+$action   = New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless wsl.exe -d legion --exec sleep infinity"
+$trigger  = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "Legion keepalive" -Action $action -Trigger $trigger -Settings $settings
+Start-ScheduledTask -TaskName "Legion keepalive"
+```
+`ExecutionTimeLimit` zero matters: by default Task Scheduler kills tasks after 72 hours.
+**VERIFY** that `conhost --headless` keeps the window hidden. If a console window appears, use a `.vbs` launcher instead.
+
+Check: close every WSL terminal, wait 30 minutes, then `wsl -l -v` still shows `legion` as **Running**.
+
+## 5. Base packages (legion)
+
+```bash
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y git curl build-essential jq bubblewrap socat mosh openssh-server docker.io docker-compose-v2
+sudo usermod -aG docker legion          # log out and back in afterwards
+curl -LsSf https://astral.sh/uv/install.sh | sh
+# GitHub CLI: https://github.com/cli/cli/blob/trunk/docs/install_linux.md
+gh auth login        # fine-grained token: contents, issues, pull requests on the repos the legion works on; nothing else
+```
+`bubblewrap` and `socat` are what Claude Code's sandbox needs. Use Docker Engine inside the distro, not Docker Desktop:
+Docker Desktop shares its engine with every distro.
+
+**SSH:** key-only login.
+```bash
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+# paste your desktop's and phone's public keys into ~/.ssh/authorized_keys
+sudo tee /etc/ssh/sshd_config.d/legion.conf >/dev/null <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+# desktop only (Windows may already use 22):
+# Port 2222
+EOF
+sudo systemctl enable --now ssh
+```
+
+## 6. Tailscale (private network, free)
+
+**Laptop: Tailscale inside the distro.** It becomes its own tailnet machine, `legion-laptop`; laptop Windows doesn't need Tailscale.
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up --hostname legion-laptop
+```
+
+**Desktop: Tailscale on Windows plus mirrored networking.** Tailscale advises against running it on both Windows and inside WSL on the same machine.
+1. Install Tailscale for Windows and sign in. Name the machine `legion-desktop`.
+2. Set `networkingMode=mirrored` in `.wslconfig` (step 2), then `wsl --shutdown`.
+3. Allow inbound SSH (port 2222) and mosh through the WSL (Hyper-V) firewall:
+   ```powershell
+   $wsl = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'
+   New-NetFirewallHyperVRule -Name legion-ssh  -DisplayName "legion ssh"  -Direction Inbound -VMCreatorId $wsl -Protocol TCP -LocalPorts 2222
+   New-NetFirewallHyperVRule -Name legion-mosh -DisplayName "legion mosh" -Direction Inbound -VMCreatorId $wsl -Protocol UDP -LocalPorts 60000-61000
+   ```
+   **VERIFY**: from your phone, `ssh -p 2222 legion@legion-desktop` connects.
+
+Never open the router to it, and never use Tailscale Funnel. Nothing should be reachable from the public internet.
+
+**Phone:** Tailscale app plus **Termius**. Add the host using its tailnet name, user `legion`, your key, and mosh turned on.
+
+## 7. Agent tools (legion)
+
+```bash
+curl -fsSL https://claude.ai/install.sh | bash     # Claude Code (native installer; check code.claude.com if this changed)
+claude                                             # log in once, run /sandbox to confirm the sandbox is available, then exit
+curl -fsSL https://herdr.dev/install.sh | sh       # herdr
+uv tool install hcom                               # not uvx: unsupported since 0.7.31
+herdr integration install claude
+hcom config terminal --info                        # confirm the herdr preset is listed, then:
+hcom config terminal herdr
+hcom config auto_subscribe blocked,stopped,collision
+```
+Pin versions once the pilot works: record `herdr --version`, `hcom --version` and `claude --version` in `docs/phase0-findings.md`.
+
+In `~/.claude/settings.json` (user scope, `legion` user only):
+```json
+{ "permissions": { "denyInsteadOfPrompting": true } }
+```
+This way an unattended agent gets a "no" instead of sitting at an approval prompt.
+
+## 8. Run herdr as a service (legion)
+
+```bash
+sudo loginctl enable-linger legion
+mkdir -p ~/.config/systemd/user
+cat > ~/.config/systemd/user/herdr.service <<'EOF'
+[Unit]
+Description=herdr server (legion session)
+
+[Service]
+Environment=HERDR_SESSION=legion
+ExecStart=%h/.local/bin/herdr server
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+EOF
+systemctl --user daemon-reload && systemctl --user enable --now herdr
+```
+A `legion.service` (board watcher and resume on boot) is added in Phase 2.
+
+## 9. Install the legion (legion)
+
+```bash
+mkdir -p ~/legion
+git clone https://github.com/shresht-y/wire-legion ~/legion/wire-legion
+uv tool install --editable ~/legion/wire-legion
+git clone https://github.com/shresht-y/wire-legion-config ~/wire-legion-config
+echo 'export LEGION_CONFIG=~/wire-legion-config' >> ~/.bashrc && . ~/.bashrc
+legion doctor
+```
+
+## 10. Check it works
+
+From your desktop or phone, over Tailscale:
+```bash
+ssh legion@legion-laptop                       # desktop host: ssh -p 2222 legion@legion-desktop
+herdr session attach legion                    # Ctrl+b q detaches
+herdr --remote legion-laptop --session legion  # from a desktop with herdr installed
+```
+Inside the distro:
+```bash
+hcom claude --terminal herdr --hcom-prompt "say hi in hcom, then stop"   # opens a herdr pane
+hcom list                                                                # note the agent's name
+hcom events --idle <name> --wait 120; echo "exit=$?"                     # record the exit code
+```
+Reboot Windows. After it signs in automatically, `systemctl --user status herdr` shows it running, with no terminal open.
+
+## 11. Back it up (Windows)
+
+```powershell
+wsl --export legion D:\Backups\legion-phase0.tar
+```
+`wsl --import legion C:\WSL\legion D:\Backups\legion-phase0.tar` rolls the whole host back. The same tar can seed the desktop:
+import it there, then redo the `.wslconfig` from step 2, plus steps 4, 5 (sshd port) and 6, for that machine.
+
+## Planned shutdowns
+
+Until Phase 2 adds `legion pause --now`, run `wsl -d legion -- legion pause` and wait for the current iteration to finish before shutting Windows down.
+Phase 2 also adds a desktop shortcut, *Legion: pause & shut down*. Per-iteration checkpoints (also Phase 2) make a hard power-off lose at most the iteration in progress.
+
+## Things to record in `docs/phase0-findings.md`
+
+- `wsl --install --name` worked, or the import route was needed.
+- Keepalive: still running after 30 minutes with no terminals, and after a reboot plus auto sign-in.
+- Desktop: SSH and mosh over mirrored networking plus Tailscale on Windows.
+- `hcom claude … --json`: which field holds the agent name.
+- `hcom events --idle <name> --wait N`: exit code on idle and on timeout.
+- `hcom transcript <name> --detailed --json`: where token counts appear.
+- Tool versions.
+
+The hcom backend (`src/wire_legion/backends/hcom.py`, the `PHASE0` comments) is adjusted to match before the pilot.
+
+---
+
+## Fallback: Hyper-V VM
+
+Use this only if WSL2 can't be kept running or reached. It reserves fixed RAM, so give it about 10 GB on the 16 GB laptop.
+
+1. Admin PowerShell: `Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All` (reboots once; needs Windows Pro).
+2. Hyper-V Manager → *New → Virtual Machine*:
+   - Generation 2, 4 vCPUs, 10 GB RAM with Dynamic Memory **off**, 80 GB disk, *Default Switch*.
+   - Ubuntu Server 24.04 ISO; tick *Install OpenSSH server*; create the user `legion`.
+3. VM *Settings → Automatic Start Action*: **Always start this virtual machine automatically**.
+4. Inside the VM, follow steps 5–10 above (Tailscale inside the VM, as on the laptop).
+5. Back it up with a Hyper-V checkpoint named `phase0-clean` instead of `wsl --export`.

@@ -30,7 +30,7 @@ uv tool install --editable .     # puts `legion` on your PATH
 legion doctor                    # checks claude, hcom, herdr, git, gh
 legion init-config ~/wire-legion-config
 ```
-Host setup (Linux VM, herdr, hcom): [docs/phase0-vm-setup.md](docs/phase0-vm-setup.md).
+Host setup (WSL2 on Windows, Tailscale, herdr, hcom): [docs/host-setup.md](docs/host-setup.md).
 
 ## Running one loop by hand
 ```bash

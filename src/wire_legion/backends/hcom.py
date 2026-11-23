@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from wire_legion.backends import AgentHandle, WaitResult
 from wire_legion.backends._proc import USAGE_LIMIT_PATTERN, BackendError, parse_json, run
+from wire_legion.backends.herdr import DEFAULT_SESSION, ensure_workspace, herdr_env
 
 # The Claude Code version whose session-log format (background tasks, `cost-state`) this backend was checked against.
 # `legion doctor` warns when the installed version differs; rerun the checks in docs/phase0-findings.md then.
@@ -32,8 +33,12 @@ USAGE_FIELDS = ("input", "output", "cache_read", "cache_write")
 class HcomBackend:
     def __init__(self, terminal: str = "herdr", tag: str = "legion", claude_args: list[str] | None = None,
                  claude_dir: Path | None = None, cost_state_wait_s: float = 15.0, shell_task_grace_s: float = 600.0,
-                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic):
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+                 herdr_session: str | None = DEFAULT_SESSION):
         self.terminal = terminal
+        # hcom opens panes through the herdr CLI, which reaches the legion's server only with HERDR_SESSION set.
+        self.herdr_session = herdr_session if terminal == "herdr" else None
+        self.env = herdr_env(self.herdr_session)
         self.tag = tag
         self.claude_args = claude_args or ["--permission-mode", "acceptEdits"]
         self.claude_dir = claude_dir or Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -43,6 +48,8 @@ class HcomBackend:
         self.clock = clock
 
     def start(self, *, name_hint: str, workdir: Path, prompt: str, settings_path: Path) -> AgentHandle:
+        if self.terminal == "herdr":
+            ensure_workspace(self.herdr_session, workdir)
         # Event history outlives agents and names can be reused, so remember where this launch starts.
         after_id = self._latest_event_id()
         cmd = [
@@ -55,7 +62,7 @@ class HcomBackend:
             "--settings", str(settings_path),
             *self.claude_args,
         ]
-        data = parse_json(run(cmd).stdout)
+        data = parse_json(run(cmd, env=self.env).stdout)
         # {"launched": 1, "failed": 0, "errors": [], "names": ["hana"], "batch_id": ..., "tag": ..., ...}
         names = data.get("names") if isinstance(data, dict) else None
         if not names or not isinstance(names[0], str) or not names[0]:
@@ -102,7 +109,7 @@ class HcomBackend:
         # emits right after launch, before it has read its prompt. Only a later `listening` counts.
         where = f"id > {after_id} AND json_extract(data, '$.context') != 'start'"
         proc = run(["hcom", "events", "--idle", agent.name, "--sql", where, "--wait", str(wait_s)],
-                   timeout=wait_s + 30, check=False)
+                   timeout=wait_s + 30, check=False, env=self.env)
         event = _first_json_line(proc.stdout)
         if isinstance(event, dict) and event.get("timed_out"):
             return None
@@ -147,7 +154,7 @@ class HcomBackend:
     def _sessions(self, agent: AgentHandle) -> list[str]:
         after_id = int((agent.extra or {}).get("after_id", 0))
         proc = run(["hcom", "events", "--agent", agent.name, "--type", "status", "--sql", f"id > {after_id}",
-                    "--last", "1000"], check=False)
+                    "--last", "1000"], check=False, env=self.env)
         sessions: list[str] = []
         for event in _json_lines(proc.stdout):
             session = (event.get("data") or {}).get("session") if isinstance(event, dict) else None
@@ -168,7 +175,7 @@ class HcomBackend:
 
     def _transcript_tokens(self, agent: AgentHandle) -> int:
         # `1-` is every exchange; without a range hcom shows only the last 10.
-        proc = run(["hcom", "transcript", agent.name, "1-", "--detailed", "--json"], check=False)
+        proc = run(["hcom", "transcript", agent.name, "1-", "--detailed", "--json"], check=False, env=self.env)
         if proc.returncode != 0:
             return 0
         try:
@@ -177,15 +184,15 @@ class HcomBackend:
             return 0
 
     def stop(self, agent: AgentHandle) -> None:
-        run(["hcom", "kill", agent.name], check=False)
+        run(["hcom", "kill", agent.name], check=False, env=self.env)
 
     def _latest_event_id(self) -> int:
-        proc = run(["hcom", "events", "--all", "--last", "1"], check=False)
+        proc = run(["hcom", "events", "--all", "--last", "1"], check=False, env=self.env)
         ids = [e["id"] for e in _json_lines(proc.stdout) if isinstance(e, dict) and isinstance(e.get("id"), int)]
         return max(ids, default=0)
 
     def _screen(self, agent: AgentHandle) -> str:
-        proc = run(["hcom", "term", agent.name], check=False)
+        proc = run(["hcom", "term", agent.name], check=False, env=self.env)
         return proc.stdout if proc.returncode == 0 else ""
 
 

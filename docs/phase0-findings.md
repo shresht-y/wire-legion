@@ -58,8 +58,13 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 
 - **The herdr service starts with no workspace, so hcom can't open a pane.** The first launch failed with:
   `Terminal launch failed (exit code 1): {"error":{"code":"workspace_not_found","message":"no active workspace"},"id":"cli:tab:create"}`.
-  `HERDR_SESSION=legion herdr workspace create --cwd <dir>` fixed it. The guide (step 8) and the Phase 2 `legion.service`, or `legion doctor`/the driver, need to create a workspace after the server starts, or check that one exists.
-  Not yet checked: whether the workspace survives a `herdr.service` restart.
+  `HERDR_SESSION=legion herdr workspace create --cwd <dir>` fixed it by hand.
+  A workspace **survives** `systemctl --user restart herdr`, since herdr keeps sessions on disk. So this happens on a brand-new session, or after the last workspace is closed.
+  **Fixed in code:** before launching, both backends run `herdr workspace list` and create a workspace labelled `legion` if there is none. If the server isn't running, they fail with a message pointing at `systemctl --user status herdr`.
+  Checked live: with every workspace closed, the backend created one and the agent ran.
+- **herdr clients only reach the legion's server when `HERDR_SESSION=legion` is set.** Without it, `herdr workspace list` answers `server_not_running` (it looks for the default session's socket), and hcom's launches through herdr would fail the same way. The earlier tests passed only because the test scripts exported it.
+  **Fixed in code:** the backends set `HERDR_SESSION` (default `legion`) on every hcom and herdr command they run. Checked live after a `herdr.service` restart, from a shell without it set.
+  For commands typed by hand in the distro (step 10), the guide now adds `export HERDR_SESSION=legion` to `~/.bashrc`.
 - **Claude Code's folder-trust prompt blocks unattended launches.** Even with `HCOM_AUTO_TRUST_WORKSPACE=true` (hcom's default), the agent launched with `--dir ~/phase0-test` stopped at "Is this a project you created or one you trust?". It never processed the prompt, so it would sit there until the iteration timeout.
   While it was stuck there, `hcom list` showed it as `listening`, but `hcom events --idle` did not fire.
   So every directory the legion launches agents into must be trusted first. Simplest: a human runs `claude` once in each one and accepts. Deciding whether `legion` should do this itself is a design question for the plan, not something to settle here.

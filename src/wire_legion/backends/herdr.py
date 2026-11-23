@@ -11,36 +11,70 @@ from pathlib import Path
 from wire_legion.backends import AgentHandle, WaitResult
 from wire_legion.backends._proc import USAGE_LIMIT_PATTERN, BackendError, parse_json, run
 
+# The herdr session `herdr.service` runs (docs/host-setup.md, step 8). herdr clients reach a session's server
+# only when HERDR_SESSION names it; without it they look for the default session, which isn't running.
+DEFAULT_SESSION = "legion"
+
+
+def herdr_env(session: str | None) -> dict[str, str] | None:
+    return {"HERDR_SESSION": session} if session else None
+
+
+def ensure_workspace(session: str | None, cwd: Path) -> None:
+    """Create a workspace if the session has none.
+
+    herdr.service starts the server with no workspace, and new tabs or panes (hcom's launches included)
+    fail with `workspace_not_found` until one exists. A workspace doesn't survive a server restart.
+    """
+    env = herdr_env(session)
+    listing = parse_json(run(["herdr", "workspace", "list"], check=False, env=env).stdout)
+    if not isinstance(listing, dict) or listing.get("error"):
+        error = listing.get("error") if isinstance(listing, dict) else listing
+        raise BackendError(f"herdr session {session!r} is not usable ({error}); "
+                           "check `systemctl --user status herdr`")
+    if (listing.get("result") or {}).get("workspaces"):
+        return
+    created = parse_json(run(["herdr", "workspace", "create", "--cwd", str(cwd), "--label", "legion"],
+                             check=False, env=env).stdout)
+    if not isinstance(created, dict) or created.get("error") or "result" not in created:
+        raise BackendError(f"herdr could not create a workspace in session {session!r}: {created}")
+
 
 class HerdrBackend:
-    def __init__(self, workspace: str | None = None, claude_args: list[str] | None = None):
+    def __init__(self, workspace: str | None = None, claude_args: list[str] | None = None,
+                 session: str | None = DEFAULT_SESSION):
         self.workspace = workspace
         self.claude_args = claude_args or ["--permission-mode", "acceptEdits"]
+        self.session = session
+        self.env = herdr_env(session)
 
     def start(self, *, name_hint: str, workdir: Path, prompt: str, settings_path: Path) -> AgentHandle:
         name = _agent_name(name_hint)
+        if not self.workspace:
+            ensure_workspace(self.session, workdir)
         tab_cmd = ["herdr", "tab", "create", "--cwd", str(workdir), "--label", name, "--no-focus"]
         if self.workspace:
             tab_cmd[3:3] = ["--workspace", self.workspace]
-        tab = parse_json(run(tab_cmd).stdout)
+        tab = parse_json(run(tab_cmd, env=self.env).stdout)
         try:
             pane = tab["result"]["root_pane"]["pane_id"]
         except (KeyError, TypeError) as exc:
             raise BackendError(f"herdr tab create returned no pane: {tab}") from exc
         run(["herdr", "agent", "start", name, "--kind", "claude", "--pane", pane, "--",
-             "--settings", str(settings_path), *self.claude_args])
-        run(["herdr", "agent", "prompt", name, prompt])
+             "--settings", str(settings_path), *self.claude_args], env=self.env)
+        run(["herdr", "agent", "prompt", name, prompt], env=self.env)
         return AgentHandle(name=name, extra={"pane": pane})
 
     def wait(self, agent: AgentHandle, timeout_s: int) -> WaitResult:
         proc = run(["herdr", "agent", "wait", agent.name, "--until", "idle", "--until", "done",
-                    "--until", "blocked", "--timeout", str(timeout_s * 1000)], timeout=timeout_s + 30, check=False)
+                    "--until", "blocked", "--timeout", str(timeout_s * 1000)],
+                   timeout=timeout_s + 30, check=False, env=self.env)
         if proc.returncode != 0:
             return WaitResult.TIMEOUT
-        state = run(["herdr", "agent", "get", agent.name], check=False).stdout.lower()
+        state = run(["herdr", "agent", "get", agent.name], check=False, env=self.env).stdout.lower()
         if "blocked" in state:
             return WaitResult.BLOCKED
-        screen = run(["herdr", "agent", "read", agent.name, "--lines", "40"], check=False).stdout
+        screen = run(["herdr", "agent", "read", agent.name, "--lines", "40"], check=False, env=self.env).stdout
         if USAGE_LIMIT_PATTERN.search(screen):
             return WaitResult.USAGE_LIMIT
         return WaitResult.IDLE
@@ -51,7 +85,7 @@ class HerdrBackend:
     def stop(self, agent: AgentHandle) -> None:
         pane = (agent.extra or {}).get("pane")
         if pane:
-            run(["herdr", "pane", "close", pane], check=False)
+            run(["herdr", "pane", "close", pane], check=False, env=self.env)
 
 
 def _agent_name(hint: str) -> str:

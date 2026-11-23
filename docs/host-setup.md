@@ -199,7 +199,9 @@ mkdir -p ~/legion
 git clone https://github.com/shresht-y/wire-legion ~/legion/wire-legion
 uv tool install --editable ~/legion/wire-legion
 git clone https://github.com/shresht-y/wire-legion-config ~/wire-legion-config
-echo 'export LEGION_CONFIG=~/wire-legion-config' >> ~/.bashrc && . ~/.bashrc
+echo 'export LEGION_CONFIG=~/wire-legion-config' >> ~/.bashrc
+echo 'export HERDR_SESSION=legion' >> ~/.bashrc     # herdr/hcom commands typed here reach the service's session
+. ~/.bashrc
 legion doctor
 ```
 

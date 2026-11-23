@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from typing import Any
@@ -12,9 +13,12 @@ class BackendError(RuntimeError):
     pass
 
 
-def run(cmd: list[str], timeout: float | None = 120, check: bool = True) -> subprocess.CompletedProcess:
+def run(cmd: list[str], timeout: float | None = 120, check: bool = True,
+        env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """Run a command; `env` adds to (doesn't replace) the current environment."""
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, **env} if env else None)
     except FileNotFoundError as exc:
         raise BackendError(f"{cmd[0]} is not installed or not on PATH") from exc
     if check and proc.returncode != 0:

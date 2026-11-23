@@ -8,6 +8,7 @@ import pytest
 
 from wire_legion.backends import AgentHandle, WaitResult
 from wire_legion.backends import hcom as hcom_mod
+from wire_legion.backends import herdr as herdr_mod
 from wire_legion.backends._proc import BackendError
 from wire_legion.backends.hcom import (VERIFIED_CLAUDE_VERSION, HcomBackend, claude_version_warning,
                                        pending_background, sum_cost_state, sum_usage)
@@ -18,6 +19,13 @@ LATEST = {"data": {"action": "stopped", "by": "cli", "reason": "killed"}, "id": 
           "ts": "2026-11-23T19:29:51", "type": "life"}
 IDLE_EVENT = {"data": {"context": "", "session": "s", "status": "listening"}, "id": 31, "instance": "vela",
               "ts": "2026-11-23T19:26:27", "type": "status"}
+HERDR_HAS_WORKSPACE = json.dumps({"id": "cli:workspace:list", "result": {"type": "workspace_list", "workspaces": [
+    {"workspace_id": "w1", "label": "legion", "focused": True}]}})
+HERDR_NO_WORKSPACE = '{"id":"cli:workspace:list","result":{"type":"workspace_list","workspaces":[]}}'
+HERDR_CREATED = json.dumps({"id": "cli:workspace:create", "result": {"type": "workspace_created",
+                                                                     "workspace": {"workspace_id": "w1"}}})
+HERDR_NOT_RUNNING = ('{"id":"cli:workspace:list","error":{"code":"server_not_running","message":"no herdr server is '
+                     'running at /home/legion/.config/herdr/herdr.sock; run `herdr` to start or attach it"}}')
 TRANSCRIPT = [{"action": "I sent hi.", "edits": [], "ended_on_error": False, "errors": [], "files": [], "position": 1,
                "timestamp": "2026-11-23T19:26:21.564Z", "tools": [], "user": "say hi",
                "usage": {"cache_read": 58694, "cache_write": 23212, "input": 4, "output": 278, "reasoning": 131}}]
@@ -27,13 +35,17 @@ class FakeHcom:
     """Answers hcom commands by subcommand; records every call."""
 
     def __init__(self, **answers):
-        self.answers = answers  # key -> (returncode, stdout)
+        self.answers = {"herdr_list": (0, HERDR_HAS_WORKSPACE), **answers}  # key -> (returncode, stdout)
         self.calls = []
+        self.envs = []
 
-    def __call__(self, cmd, timeout=120, check=True):
+    def __call__(self, cmd, timeout=120, check=True, env=None):
         self.calls.append(cmd)
+        self.envs.append(env)
         key = {"claude": "launch", "transcript": "transcript", "term": "term", "kill": "kill"}.get(cmd[1])
-        if cmd[1] == "events":
+        if cmd[0] == "herdr":
+            key = f"herdr_{cmd[2]}"
+        elif cmd[1] == "events":
             key = "wait" if "--idle" in cmd else "sessions" if "--agent" in cmd else "latest"
         answer = self.answers.get(key, (0, ""))
         if isinstance(answer, list):  # one answer per call, in order
@@ -52,6 +64,7 @@ def fake(monkeypatch):
     def install(**answers):
         f = FakeHcom(**answers)
         monkeypatch.setattr(hcom_mod, "run", f)
+        monkeypatch.setattr(herdr_mod, "run", f)
         return f
     return install
 
@@ -65,7 +78,8 @@ def test_start_reads_name_from_names_and_remembers_latest_event(fake):
     agent = start(HcomBackend())
     assert agent.name == "vela"
     assert agent.extra == {"hint": "t-1", "after_id": 22}
-    assert f.calls[0][:2] == ["hcom", "events"]  # baseline is taken before the launch
+    hcom_calls = [c[1] for c in f.calls if c[0] == "hcom"]
+    assert hcom_calls.index("events") < hcom_calls.index("claude")  # baseline is taken before the launch
 
 
 def test_start_with_empty_history_uses_zero(fake):
@@ -286,3 +300,42 @@ def test_claude_version_warning():
     warning = claude_version_warning("9.9.9 (Claude Code)")
     assert "9.9.9" in warning and VERIFIED_CLAUDE_VERSION in warning
     assert "unknown" in claude_version_warning("")
+
+
+# ---------- herdr: the legion's session, and a workspace for hcom to open panes in ----------
+
+def test_start_creates_a_herdr_workspace_when_there_is_none(fake):
+    f = fake(herdr_list=(0, HERDR_NO_WORKSPACE), herdr_create=(0, HERDR_CREATED), launch=(0, json.dumps(LAUNCH)))
+    assert start(HcomBackend()).name == "vela"
+    create = next(c for c in f.calls if c[:3] == ["herdr", "workspace", "create"])
+    assert create[create.index("--cwd") + 1] == str(Path("/w"))
+    order = [c[1] for c in f.calls]
+    assert order.index("workspace") < order.index("claude")
+
+
+def test_start_keeps_an_existing_workspace(fake):
+    f = fake(launch=(0, json.dumps(LAUNCH)))
+    start(HcomBackend())
+    assert not any(c[:3] == ["herdr", "workspace", "create"] for c in f.calls)
+
+
+def test_start_explains_a_stopped_herdr_server(fake):
+    fake(herdr_list=(1, HERDR_NOT_RUNNING))
+    with pytest.raises(BackendError, match="systemctl --user status herdr"):
+        start(HcomBackend())
+
+
+def test_every_call_targets_the_legion_herdr_session(fake, tmp_path):
+    f = fake(launch=(0, json.dumps(LAUNCH)), wait=(0, json.dumps(IDLE_EVENT)))
+    b = HcomBackend(claude_dir=tmp_path)
+    agent = start(b)
+    b.wait(agent, 5)
+    b.stop(agent)
+    assert f.envs and all(env == {"HERDR_SESSION": "legion"} for env in f.envs)
+
+
+def test_other_terminals_leave_herdr_alone(fake):
+    f = fake(launch=(0, json.dumps(LAUNCH)))
+    start(HcomBackend(terminal="tmux"))
+    assert not any(c[0] == "herdr" for c in f.calls)
+    assert all(env is None for env in f.envs)

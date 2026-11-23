@@ -13,7 +13,7 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 | `wsl --install -d Ubuntu-24.04 --name legion` | **PASS** | Worked as written after `wsl --update` (WSL 3.0.5). The import route was not needed. `--no-launch` also works with `--name`. |
 | `conhost --headless` keeps the keepalive window hidden | **PASS** | No process in the keepalive tree (`conhost` → `wsl.exe` → `wslhost`) owns a window. Confirm by eye that nothing flashed at logon. |
 | Keepalive: still running after 30 min with no terminals | **PASS, with a caveat** | After 33 min `wsl -l -v` shows `legion` **Running**, and the keepalive's `sleep infinity` had been up 33:20, so the distro never restarted. Caveat: setup commands were still running in the distro for the first ~20 min, so only the last ~13 min were truly idle. Rerun once with nothing touching WSL (overnight is easiest). |
-| Keepalive: running after a reboot plus auto sign-in | **PENDING** | Needs step 1 (power, Autologon) and a reboot. Check `wsl -l -v` and `systemctl --user status herdr` afterwards. |
+| Keepalive: running after a reboot plus auto sign-in | **PASS** | Windows booted at 16:04:22 and signed in on its own. The keepalive task ran at 16:04:46 and `legion` was **Running** before anything else touched WSL. Inside: systemd `running`, `herdr.service` active from 16:04:59 with its `legion` workspace intact, sshd, Docker and Tailscale (`legion-laptop`) up, linger on. |
 | Desktop: SSH and mosh over mirrored networking + Tailscale on Windows | **N/A** | Desktop host only. |
 | `hcom claude … --json`: which field holds the agent name | **PASS** | The name is in **`names[0]`**: `{"action":"launch","batch_id":"…","errors":[],"failed":0,"launched":1,"log_files":[],"names":["hana"],"readiness":null,"requested":1,"tag":"p0","tool":"claude"}`. `launched` is a **count**, not a list. `hcom list` shows the agent as `p0-hana` (tag prefix); `hcom kill hana` accepted the bare name. The original `HcomBackend.start` didn't read `names` (fixed; see Backend changes). |
 | `hcom events --idle <name> --wait N`: exit code on idle and on timeout | **PASS** | Idle: exits **0** and prints the matching status event, e.g. `{"data":{"context":"","session":"…","status":"listening"},"id":11,"instance":"vela","ts":"…","type":"status"}`. Timeout: prints `{"timed_out":true}` and exits **1** (seen for a nonexistent name, and for an agent stuck at the trust prompt with `--wait 180`, `15` and `10`, each returning right at the limit). **It matches history; see below.** |
@@ -40,7 +40,7 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 
 ## What was done, step by step
 
-1. **Windows settings: PENDING (human).** Power settings and Autologon change system and sign-in security settings, so they were left for the owner to do by hand.
+1. **Windows settings: done by the owner.** Power settings, Windows Update active hours and Sysinternals Autologon change system and sign-in settings, so the owner made them by hand. The reboot test confirmed auto sign-in.
 2. **Distro: done.** `wsl --update`, `.wslconfig` written (`memory=12GB`, `processors=4`, `vmIdleTimeout=-1`). Inside the distro `nproc` = 4 and `free` shows about 11 GiB, so the limits apply.
    The `legion` user was created as root (`adduser --disabled-password`, added to `sudo`) because `--no-launch` skips the first-run prompt. The owner later set its password with `wsl -d legion -u root passwd legion`; it's only needed for `sudo` over SSH, since logins are key-only.
 3. **Isolation: PASS.** `/etc/wsl.conf` as in the guide (written without the inline `#` comments). After `wsl --terminate`: `/mnt/c` exists but is empty, `cmd.exe` is "command not found", `systemctl is-system-running` = `running`, default user is `legion`.
@@ -56,7 +56,8 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
    The settings' deny rules still block `gh api`, `gh repo edit/delete`, `gh auth` and workflow edits, but swap the token before the pilot. Create the fine-grained token, then run `gh auth login --with-token < token.txt` in the distro (or `gh auth login` and choose "Paste an authentication token"), and delete `token.txt`.
    **`.bashrc` note:** Ubuntu's `~/.bashrc` returns early for non-interactive shells, so the `LEGION_CONFIG`/`HERDR_SESSION` exports apply only to interactive logins. That's harmless now, because the config path is the default and the backends set `HERDR_SESSION` themselves. Phase 2's systemd units must set what they need with `Environment=`.
 10. **End-to-end check: PARTIAL.** Inside the distro, `hcom claude --terminal herdr --hcom-prompt "say hi in hcom, then stop"` opened a herdr pane, the agent sent "hi" over hcom, went idle, and `hcom kill` closed the pane. This needed a herdr workspace and a trusted folder first (see Blockers). From the phone on mobile data, SSH plus mosh over Tailscale reaches `herdr session attach legion` (step 6).
-11. **Backup: PENDING.** Do this once steps 1–10 pass.
+11. **Backup: PASS.** `wsl --export legion D:\Backups\legion-phase0.tar` wrote 2.94 GB in 68 s.
+    **It stops the distro**, which also ends the keepalive. Afterwards `wsl -l -v` showed `legion` **Stopped**. `Start-ScheduledTask -TaskName "Legion keepalive"` brought it back, with herdr and Tailscale up again. The guide's step 11 now includes that restart.
 
 ## The sandbox: on, but agents can step out of it
 

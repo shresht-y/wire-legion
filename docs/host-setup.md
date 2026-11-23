@@ -229,6 +229,7 @@ Reboot Windows. After it signs in automatically, `systemctl --user status herdr`
 
 ```powershell
 wsl --export legion D:\Backups\legion-phase0.tar
+Start-ScheduledTask -TaskName "Legion keepalive"   # the export stops the distro; this starts it again
 ```
 `wsl --import legion C:\WSL\legion D:\Backups\legion-phase0.tar` rolls the whole host back. The same tar can seed the desktop:
 import it there, then redo the `.wslconfig` from step 2, plus steps 4, 5 (sshd port) and 6, for that machine.

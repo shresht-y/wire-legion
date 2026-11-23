@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # labeled/unlabeled: adding or removing human-approved-guardrails re-runs the guardrail check
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 jobs:
   test:

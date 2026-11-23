@@ -9,7 +9,9 @@ circuit breaker when iterations stop making progress.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import socket
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -27,6 +29,7 @@ from wire_legion.spec import TaskSpec
 PROGRESS_TAIL_LINES = 200
 VALID_STATES = ("continue", "done", "stuck")
 COMMITTING_LOOPS = ("build", "test", "vault", "retro")
+LIVE_FILE = "live.json"  # <task_dir>/live.json: what a running loop is doing now; removed when it finishes
 
 
 class Outcome(str, Enum):
@@ -119,6 +122,8 @@ class LoopDriver:
             config.no_progress_threshold = 10**9  # verify/plan/research don't commit, so commits can't measure progress
         breaker = CircuitBreaker(config, start_commit=self.head_commit(self.worktree))
         report = LoopReport(Outcome.CAP_REACHED, "max_iterations reached", 0, 0, _now())
+        self._run_started = self.clock()
+        self._live("starting", 0, breaker)
         usage_waits = 0
         i = 0
         while i < self.spec.max_iterations:
@@ -129,9 +134,11 @@ class LoopDriver:
                 wait_s, resets_at, window = ahead
                 self._log({"iteration": i + 1, "event": "usage_wait", "window": window, "wait_s": wait_s,
                            "resets_at": resets_at})
+                self._live("usage_wait", i + 1, breaker, window=window, wait_until=self.clock() + wait_s)
                 if not self._wait(wait_s):
                     return self._finish(report, Outcome.PAUSED, "pause requested", breaker)
             i += 1
+            self._live("running", i, breaker, iteration_started=self.clock())
             self._reset_iteration_files()
             self._write_prompt()
             agent = self.backend.start(
@@ -155,6 +162,7 @@ class LoopDriver:
                 i -= 1  # the plan's usage limit isn't the task's fault; retry this iteration after the reset
                 wait_s, resets_at = self._usage_limit_wait()
                 self._log({"iteration": i + 1, "event": "usage_limit", "wait_s": wait_s, "resets_at": resets_at})
+                self._live("usage_wait", i + 1, breaker, window="usage_limit", wait_until=self.clock() + wait_s)
                 if usage_waits > self.max_usage_waits:
                     return self._finish(report, Outcome.PAUSED, "usage limit still hit after waiting", breaker)
                 if not self._wait(wait_s):
@@ -269,6 +277,22 @@ class LoopDriver:
         with (self.control / "progress.md").open("a", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
 
+    def _live(self, state: str, iteration: int, breaker: CircuitBreaker, **extra) -> None:
+        """Record what this loop is doing right now, for `legion status`. Never stops the loop if it fails."""
+        record = {
+            "pid": os.getpid(), "host": socket.gethostname(), "worktree": str(self.worktree),
+            "loop": self.spec.loop, "state": state, "iteration": iteration,
+            "max_iterations": self.spec.max_iterations, "run_started": self._run_started,
+            "tokens": breaker.tokens_used, "token_budget": breaker.config.token_budget,
+            "updated_at": self.clock(), **extra,
+        }
+        tmp = self.task_dir / (LIVE_FILE + ".tmp")
+        try:
+            tmp.write_text(json.dumps(record), encoding="utf-8")
+            os.replace(tmp, self.task_dir / LIVE_FILE)
+        except OSError:
+            pass
+
     def _log(self, entry: dict) -> None:
         entry = {"at": _now(), **entry}
         with (self.task_dir / "iterations.jsonl").open("a", encoding="utf-8") as fh:
@@ -281,8 +305,10 @@ class LoopDriver:
             if src.exists():
                 shutil.copyfile(src, self.task_dir / name)
         (self.task_dir / "spec.json").write_text(json.dumps(self.spec.to_dict(), indent=2), encoding="utf-8")
-        (self.task_dir / "report.json").write_text(json.dumps({**report.__dict__, "outcome": outcome.value}, indent=2),
-                                                   encoding="utf-8")
+        (self.task_dir / "report.json").write_text(
+            json.dumps({**report.__dict__, "outcome": outcome.value, "worktree": str(self.worktree)}, indent=2),
+            encoding="utf-8")
+        (self.task_dir / LIVE_FILE).unlink(missing_ok=True)
         return report
 
 

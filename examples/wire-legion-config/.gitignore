@@ -1,0 +1,3 @@
+# what a loop is doing right now on this host; meaningless anywhere else
+tasks/*/live.json
+tasks/*/live.json.tmp

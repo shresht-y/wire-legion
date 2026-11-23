@@ -309,3 +309,42 @@ def test_pause_works_during_a_long_usage_wait(tmp_path):
     limit_then_done(tmp_path, backend, five_hour=(100, 3 * 3600))
     report = driver.run()
     assert report.outcome == Outcome.PAUSED and len(slept) == 3
+
+
+def test_live_file_shows_the_running_iteration_and_is_removed_at_the_end(tmp_path):
+    seen = []
+    driver, backend = make_driver(
+        tmp_path,
+        steps=[(WaitResult.IDLE, CONT, 100), (WaitResult.IDLE, DONE, 50)],
+        commits=["c0", "c1", "c2"],
+        failures=[["pytest"], []],
+        clock=lambda: NOW,
+    )
+    live = tmp_path / "task" / "live.json"
+    original_wait = backend.wait
+    backend.wait = lambda agent, timeout_s: (seen.append(json.loads(live.read_text())), original_wait(agent, timeout_s))[1]
+    report = driver.run()
+    assert report.outcome == Outcome.DONE
+    assert [s["iteration"] for s in seen] == [1, 2]
+    assert all(s["state"] == "running" and s["iteration_started"] == NOW for s in seen)
+    assert [s["tokens"] for s in seen] == [0, 100]  # tokens of the finished iterations of this run
+    assert seen[0]["worktree"] == str(tmp_path / "wt") and seen[0]["max_iterations"] == 6
+    assert not live.exists()
+    assert json.loads((tmp_path / "task" / "report.json").read_text())["worktree"] == str(tmp_path / "wt")
+
+
+def test_live_file_shows_a_usage_wait(tmp_path):
+    t = FakeTime()
+    states = []
+    live = tmp_path / "task" / "live.json"
+
+    def sleep(seconds):
+        states.append(json.loads(live.read_text()))
+        t.sleep(seconds)
+
+    driver, _ = make_driver(tmp_path, steps=[(WaitResult.IDLE, DONE, 10)], commits=["c0", "c1"],
+                            failures=[[]], sleep=sleep, clock=t.clock)
+    save_rate_limits(tmp_path, five_hour=(96, 600), seven_day=(40, 86400))
+    assert driver.run().outcome == Outcome.DONE
+    assert states[0]["state"] == "usage_wait" and states[0]["window"] == "five_hour"
+    assert states[0]["wait_until"] == NOW + 600 + 120

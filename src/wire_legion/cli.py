@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 from wire_legion import __version__
+from wire_legion.backends.hcom import claude_version_warning
 from wire_legion.paths import config_dir, data_dir, guardrails_dir
 from wire_legion.spec import SpecError, TaskSpec
 
@@ -48,6 +49,11 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             continue
         out = subprocess.run(cmd, capture_output=True, text=True)
         print(f"  ok       {name}: {(out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else '?'}")
+    if shutil.which("claude"):
+        version = subprocess.run(TOOLS["claude"], capture_output=True, text=True).stdout
+        warning = claude_version_warning(version)
+        if warning:
+            print(f"  WARNING  {warning}")
     if shutil.which("hcom"):
         out = subprocess.run(["hcom", "config", "terminal"], capture_output=True, text=True).stdout
         current = out.strip().splitlines()[0] if out.strip() else "?"

@@ -107,4 +107,20 @@ Why not hcom's transcript: it matches Claude Code's per-call `usage` exactly for
 When an agent starts a subagent, Claude Code runs it **in the background** by default: the tool result was "Async agent launched", and the subagent's `meta.json` has `"requestShape":"background"`.
 The main agent then **ends its turn** to wait ("I've started the subagent. Once it finishes I'll post its result in hcom."), and hcom reports `listening`.
 `HcomBackend.wait` returns `idle` at that point, and the driver stops the agent. In the `rezo` run that killed the subagent 1.4 s in, after one API call, and the agent never sent its message.
-So any iteration in which an agent uses a background subagent ends early. Before the pilot, either turn background subagents off in the per-task settings, or have `wait` keep waiting while a subagent is still running.
+So any iteration in which an agent used a background subagent, or a shell command with `run_in_background`, ended early.
+
+**Fix: the driver waits for the work, and Claude Code's defaults stay as they are.** Turning background work off was rejected. The only switch found, `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, appears to cover all background work, so it would also stop agents leaving a dev server or a long test run in the background. It would make legion agents behave differently from normal Claude Code use for no token or quality gain.
+
+How Claude Code 2.1.330 logs background work in the session log (`~/.claude/projects/*/<session>.jsonl`), seen in a run with both kinds:
+- **Started:** a tool result whose `toolUseResult` has `"status":"async_launched"` and an `agentId` (subagent), or a `backgroundTaskId` (shell command).
+- **Finished:** an entry with `"origin":{"kind":"task-notification",…}` whose message contains `<task-id>ID</task-id>`. It appeared for both kinds. A finished subagent's `subagents/agent-<id>.meta.json` also gets `"finished": true`.
+- That run's agent went idle **three times**: after starting both, after the subagent reported back, and after the shell command finished and it had sent its message. Only the last was the real end.
+
+`HcomBackend.wait` now checks the session log at each idle. If background work is still pending, it keeps waiting for the next idle.
+- **Subagents** are waited for until the iteration timeout; they always finish.
+- **Background shell commands** may never finish (a dev server, a watcher). Once only those are left, the agent gets `shell_task_grace_s`, default 10 min. If it doesn't wake by then, the iteration counts as done.
+- The overall iteration timeout still wins.
+
+Live check with the real backend, using the same prompt (background `sleep 20` plus a subagent): `wait` skipped the idles at events #85 and #90. It returned `idle` after 31.7 s, on #95, the idle that followed the agent's hcom message (#94). `tokens` then reported 450,639 for that 4-turn run.
+
+The parsing depends on Claude Code's internal log format, so `legion doctor` now warns when the installed Claude Code isn't 2.1.330, the version it was checked on (`VERIFIED_CLAUDE_VERSION` in `hcom.py`). Not yet checked: what the log shows when a background task is stopped with TaskStop rather than finishing. If no notification is written, a stopped subagent would hold the wait until the timeout.

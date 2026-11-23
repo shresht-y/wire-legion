@@ -9,7 +9,8 @@ import pytest
 from wire_legion.backends import AgentHandle, WaitResult
 from wire_legion.backends import hcom as hcom_mod
 from wire_legion.backends._proc import BackendError
-from wire_legion.backends.hcom import HcomBackend, sum_cost_state, sum_usage
+from wire_legion.backends.hcom import (VERIFIED_CLAUDE_VERSION, HcomBackend, claude_version_warning,
+                                       pending_background, sum_cost_state, sum_usage)
 
 LAUNCH = {"action": "launch", "background": False, "batch_id": "6ddb45bd", "errors": [], "failed": 0, "launched": 1,
           "log_files": [], "names": ["vela"], "readiness": None, "requested": 1, "tag": "p0", "tool": "claude"}
@@ -34,7 +35,10 @@ class FakeHcom:
         key = {"claude": "launch", "transcript": "transcript", "term": "term", "kill": "kill"}.get(cmd[1])
         if cmd[1] == "events":
             key = "wait" if "--idle" in cmd else "sessions" if "--agent" in cmd else "latest"
-        code, out = self.answers.get(key, (0, ""))
+        answer = self.answers.get(key, (0, ""))
+        if isinstance(answer, list):  # one answer per call, in order
+            answer = answer.pop(0)
+        code, out = answer(cmd) if callable(answer) else answer
         if check and code != 0:
             raise BackendError(f"{cmd[1]} failed")
         return subprocess.CompletedProcess(cmd, code, stdout=out, stderr="")
@@ -79,9 +83,9 @@ def test_start_without_a_name_raises(fake, launch):
         start(HcomBackend())
 
 
-def test_wait_skips_start_events_and_history_before_launch(fake):
+def test_wait_skips_start_events_and_history_before_launch(fake, tmp_path):
     f = fake(wait=(0, json.dumps(IDLE_EVENT)))
-    assert HcomBackend().wait(AgentHandle("vela", {"after_id": 22}), 600) == WaitResult.IDLE
+    assert backend(tmp_path).wait(AgentHandle("vela", {"after_id": 22}), 600) == WaitResult.IDLE
     cmd = f.call("events")
     assert cmd[cmd.index("--idle") + 1] == "vela"
     assert cmd[cmd.index("--sql") + 1] == "id > 22 AND json_extract(data, '$.context') != 'start'"
@@ -89,20 +93,20 @@ def test_wait_skips_start_events_and_history_before_launch(fake):
 
 
 @pytest.mark.parametrize("code", [0, 1])
-def test_wait_timeout_is_read_from_output_not_exit_code(fake, code):
+def test_wait_timeout_is_read_from_output_not_exit_code(fake, code, tmp_path):
     fake(wait=(code, '{"timed_out":true}\n'))
-    assert HcomBackend().wait(AgentHandle("vela", {"after_id": 0}), 5) == WaitResult.TIMEOUT
+    assert backend(tmp_path).wait(AgentHandle("vela", {"after_id": 0}), 5) == WaitResult.TIMEOUT
 
 
-def test_wait_error_without_timeout_raises(fake):
+def test_wait_error_without_timeout_raises(fake, tmp_path):
     fake(wait=(1, ""))
     with pytest.raises(BackendError):
-        HcomBackend().wait(AgentHandle("vela", {"after_id": 0}), 5)
+        backend(tmp_path).wait(AgentHandle("vela", {"after_id": 0}), 5)
 
 
-def test_wait_detects_usage_limit_on_screen(fake):
+def test_wait_detects_usage_limit_on_screen(fake, tmp_path):
     fake(wait=(0, json.dumps(IDLE_EVENT)), term=(0, "You've hit your usage limit · resets at 5pm"))
-    assert HcomBackend().wait(AgentHandle("vela", {"after_id": 0}), 5) == WaitResult.USAGE_LIMIT
+    assert backend(tmp_path).wait(AgentHandle("vela", {"after_id": 0}), 5) == WaitResult.USAGE_LIMIT
 
 
 def status_event(event_id, session):
@@ -181,3 +185,104 @@ def test_sum_cost_state_counts_thinking_once():
 def test_sum_usage_ignores_reasoning_and_bad_shapes():
     assert sum_usage([{"usage": {"input": 1, "output": 2, "reasoning": 50}}, {"usage": None}, "x"]) == 3
     assert sum_usage({"usage": {"input": 1}}) == 0
+
+
+# ---------- background work: idle is not done while a subagent or background command still runs ----------
+# Entries trimmed from a real Claude Code 2.1.330 session log.
+
+def launched_subagent(agent_id):
+    return {"type": "user", "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": agent_id}}
+
+
+def launched_shell(task_id):
+    return {"type": "user", "toolUseResult": {"backgroundTaskId": task_id, "interrupted": False}}
+
+
+def task_notification(task_id):
+    return {"type": "user", "origin": {"kind": "task-notification", "producer": "session-task"},
+            "message": {"role": "user", "content": f"<task-notification>\n<task-id>{task_id}</task-id>\n"
+                                                   "<status>completed</status>\n</task-notification>"}}
+
+
+def idle(event_id, session="s1"):
+    return (0, status_event(event_id, session))
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_pending_background_tracks_starts_and_finishes(tmp_path):
+    entries = [launched_subagent("a1"), launched_shell("b1"), launched_shell("b2"), task_notification("b1")]
+    assert pending_background(entries) == {"a1": "agent", "b2": "shell"}
+    (tmp_path / "agent-a1.meta.json").write_text(json.dumps({"requestShape": "background", "finished": True}))
+    assert pending_background(entries, tmp_path) == {"b2": "shell"}
+
+
+def test_wait_keeps_waiting_while_a_subagent_runs(fake, tmp_path):
+    write_session(tmp_path, "s1", launched_subagent("a1"))
+
+    def subagent_finishes_then_idle(cmd):
+        write_session(tmp_path, "s1", launched_subagent("a1"), task_notification("a1"))
+        return idle(62)
+
+    f = fake(wait=[idle(50), subagent_finishes_then_idle])
+    assert backend(tmp_path).wait(AgentHandle("vela", {"after_id": 22}), 600) == WaitResult.IDLE
+    waits = [c for c in f.calls if "--idle" in c]
+    assert len(waits) == 2
+    assert waits[1][waits[1].index("--sql") + 1].startswith("id > 50 ")
+
+
+def test_wait_times_out_when_a_subagent_never_finishes(fake, tmp_path):
+    write_session(tmp_path, "s1", launched_subagent("a1"))
+    fake(wait=[idle(50), (1, '{"timed_out":true}')])
+    assert backend(tmp_path).wait(AgentHandle("vela", {"after_id": 0}), 600) == WaitResult.TIMEOUT
+
+
+def test_background_shell_commands_get_a_grace_period(fake, tmp_path):
+    # e.g. a dev server left running: the agent never wakes again, so after the grace it counts as done
+    write_session(tmp_path, "s1", launched_shell("b1"))
+    f = fake(wait=[idle(50), (1, '{"timed_out":true}')])
+    b = HcomBackend(claude_dir=tmp_path, shell_task_grace_s=60, clock=Clock())
+    assert b.wait(AgentHandle("vela", {"after_id": 0}), 600) == WaitResult.IDLE
+    second = [c for c in f.calls if "--idle" in c][1]
+    assert second[second.index("--wait") + 1] == "60"
+
+
+def test_a_finished_shell_command_wakes_the_agent_within_the_grace(fake, tmp_path):
+    write_session(tmp_path, "s1", launched_shell("b1"))
+
+    def shell_finishes_then_idle(cmd):
+        write_session(tmp_path, "s1", launched_shell("b1"), task_notification("b1"))
+        return idle(75)
+
+    f = fake(wait=[idle(50), shell_finishes_then_idle])
+    b = HcomBackend(claude_dir=tmp_path, shell_task_grace_s=60, clock=Clock())
+    assert b.wait(AgentHandle("vela", {"after_id": 0}), 600) == WaitResult.IDLE
+    assert len([c for c in f.calls if "--idle" in c]) == 2
+
+
+def test_overall_timeout_still_wins_over_the_shell_grace(fake, tmp_path):
+    write_session(tmp_path, "s1", launched_shell("b1"))
+    clock = Clock()
+
+    def time_runs_out(cmd):
+        clock.now += 30
+        return (1, '{"timed_out":true}')
+
+    f = fake(wait=[idle(50), time_runs_out])
+    b = HcomBackend(claude_dir=tmp_path, shell_task_grace_s=600, clock=clock)
+    assert b.wait(AgentHandle("vela", {"after_id": 0}), 30) == WaitResult.TIMEOUT
+    second = [c for c in f.calls if "--idle" in c][1]
+    assert second[second.index("--wait") + 1] == "30"
+
+
+def test_claude_version_warning():
+    assert claude_version_warning(f"{VERIFIED_CLAUDE_VERSION} (Claude Code)\n") is None
+    warning = claude_version_warning("9.9.9 (Claude Code)")
+    assert "9.9.9" in warning and VERIFIED_CLAUDE_VERSION in warning
+    assert "unknown" in claude_version_warning("")

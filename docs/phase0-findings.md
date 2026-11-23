@@ -15,9 +15,9 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 | Keepalive: still running after 30 min with no terminals | **PASS, with a caveat** | After 33 min `wsl -l -v` shows `legion` **Running**, and the keepalive's `sleep infinity` had been up 33:20, so the distro never restarted. Caveat: setup commands were still running in the distro for the first ~20 min, so only the last ~13 min were truly idle. Rerun once with nothing touching WSL (overnight is easiest). |
 | Keepalive: running after a reboot plus auto sign-in | **PENDING** | Needs step 1 (power, Autologon) and a reboot. Check `wsl -l -v` and `systemctl --user status herdr` afterwards. |
 | Desktop: SSH and mosh over mirrored networking + Tailscale on Windows | **N/A** | Desktop host only. |
-| `hcom claude … --json`: which field holds the agent name | **PASS** | The name is in **`names[0]`**: `{"action":"launch","batch_id":"…","errors":[],"failed":0,"launched":1,"log_files":[],"names":["hana"],"readiness":null,"requested":1,"tag":"p0","tool":"claude"}`. `launched` is a **count**, not a list. `hcom list` shows the agent as `p0-hana` (tag prefix); `hcom kill hana` accepted the bare name. **`HcomBackend.start` doesn't read `names`, so it raises "returned no agent name" today.** |
+| `hcom claude … --json`: which field holds the agent name | **PASS** | The name is in **`names[0]`**: `{"action":"launch","batch_id":"…","errors":[],"failed":0,"launched":1,"log_files":[],"names":["hana"],"readiness":null,"requested":1,"tag":"p0","tool":"claude"}`. `launched` is a **count**, not a list. `hcom list` shows the agent as `p0-hana` (tag prefix); `hcom kill hana` accepted the bare name. The original `HcomBackend.start` didn't read `names` (fixed; see Backend changes). |
 | `hcom events --idle <name> --wait N`: exit code on idle and on timeout | **PASS** | Idle: exits **0** and prints the matching status event, e.g. `{"data":{"context":"","session":"…","status":"listening"},"id":11,"instance":"vela","ts":"…","type":"status"}`. Timeout: prints `{"timed_out":true}` and exits **1** (seen for a nonexistent name, and for an agent stuck at the trust prompt with `--wait 180`, `15` and `10`, each returning right at the limit). **It matches history; see below.** |
-| `hcom transcript <name> --detailed --json`: where token counts appear | **PASS** | A JSON **array of exchanges**, each `{action, edits, ended_on_error, errors, files, position, timestamp, tools, usage, user}`. Tokens are in `usage`: `{"input":4,"output":278,"cache_read":58694,"cache_write":23212,"reasoning":131}`. **No key ends in `tokens`, so `sum_token_fields` returns 0 on this output.** By default it covers only the **last 10 exchanges** (`--last N`, or a range such as `1-`, for all). With no transcript yet: exit 1, `No model transcript is registered for <name>`. |
+| `hcom transcript <name> --detailed --json`: where token counts appear | **PASS** | A JSON **array of exchanges**, each `{action, edits, ended_on_error, errors, files, position, timestamp, tools, usage, user}`. Tokens are in `usage`: `{"input":4,"output":278,"cache_read":58694,"cache_write":23212,"reasoning":131}`. No key ends in `tokens`, so the original `sum_token_fields` returned 0 (fixed; see Backend changes). By default it covers only the **last 10 exchanges** (`--last N`, or a range such as `1-`, for all). With no transcript yet: exit 1, `No model transcript is registered for <name>`. |
 
 ## Tool versions
 
@@ -69,7 +69,7 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
   `--idle vela --wait 180` started right after launch and returned **in 2 s with event #5**, the start event, not the real finish.
   Run again after the agent had finished, it returned **at once, again with #5**. So it matches the event history, not only new events.
   `--idle vela --after <now>` correctly waited for #11.
-  So `HcomBackend.wait` as written would treat every iteration as finished the moment it launches. It needs to ignore `context == "start"`, or wait with `--after`/`--sql` from a point after the `active`/`prompt` event.
+  So the original `HcomBackend.wait` would have treated every iteration as finished the moment it launched. It needed to ignore `context == "start"`, or wait with `--after`/`--sql` from a point after the `active`/`prompt` event.
   `--after` on its own, from launch time, isn't enough: #5 is after launch too.
 - Event timestamps: streamlined output has `ts` like `2026-11-23T19:26:21` (UTC, no zone); `--full` has `2026-11-23T19:26:21.378778+00:00`.
 
@@ -78,4 +78,16 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 - **Windows 11 Home:** the Hyper-V fallback needs Pro, so it isn't available on this laptop. If WSL2 proves unreliable here, the fallback would need a Pro upgrade or a different hypervisor.
 - **Docker Desktop is installed on this laptop** (its `docker-desktop` distro exists). `.wslconfig` limits apply to it too. The legion uses its own Docker Engine inside `legion`, as the guide says.
 - **Distro hostname** follows the Windows computer name. Only the Tailscale name (`legion-laptop`) is set by the guide.
-- **`hcom events --idle` on timeout** prints `{"timed_out":true}` on stdout and exits 1. `HcomBackend.wait` decides timeout by elapsed time; checking for `timed_out` in the output would be more robust.
+- **`hcom events --idle` on timeout** prints `{"timed_out":true}` on stdout and exits 1.
+
+## Backend changes made from these findings
+
+`HcomBackend` (`src/wire_legion/backends/hcom.py`) now matches hcom 0.7.31 as observed; covered by `tests/test_hcom_backend.py`:
+- `start` reads the name from `names[0]`, and first records the newest event id (`hcom events --all --last 1`), because the event history outlives agents and an earlier agent's idle event could otherwise match.
+- `wait` runs `hcom events --idle <name> --sql "id > <that id> AND json_extract(data, '$.context') != 'start'" --wait N`.
+  It reads a timeout from `{"timed_out":true}` in the output, not from the exit code or elapsed time.
+  Both `--sql` conditions were checked on a live agent: `id > <start event>` waited for the real finish, and the `context != 'start'` filter skipped the start event.
+- `tokens` reads `hcom transcript <name> 1- --detailed --json` (every exchange, not the last 10) and sums `usage.input + output + cache_read + cache_write`. `reasoning` is left out, on the assumption that thinking is already counted in `output`.
+
+Live check with the real backend: an agent told to `sleep 8` and then say hi. `wait` returned `idle` after 17.6 s, and `tokens` returned 135,867.
+**Budget note:** `cache_read` dominates. A trivial one-exchange run is about 82k–136k tokens, so the default `token_budget` of 400,000 per loop will trip within a few iterations. Decide whether the budget should count `cache_read` (cheap re-reads of the same context) before the pilot.

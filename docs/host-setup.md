@@ -242,7 +242,7 @@ Phase 2 also adds a desktop shortcut, *Legion: pause & shut down*. Per-iteration
 - `hcom transcript <name> --detailed --json`: where token counts appear.
 - Tool versions.
 
-The hcom backend (`src/wire_legion/backends/hcom.py`, the `PHASE0` comments) is adjusted to match before the pilot.
+The hcom backend (`src/wire_legion/backends/hcom.py`) was adjusted to match what the laptop run found; see `docs/phase0-findings.md`.
 
 ---
 

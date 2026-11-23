@@ -33,17 +33,3 @@ def parse_json(text: str) -> Any:
             raise BackendError(f"expected JSON output, got: {text[:200]}")
         return json.loads(text[start:])
 
-
-def sum_token_fields(data: Any) -> int:
-    """Best-effort token count: sums input/output/cache token fields anywhere in a JSON tree."""
-    total = 0
-    if isinstance(data, dict):
-        for key, value in data.items():
-            if isinstance(value, int) and key.endswith("tokens") and key != "total_tokens":
-                total += value
-            elif isinstance(value, (dict, list)):
-                total += sum_token_fields(value)
-    elif isinstance(data, list):
-        for item in data:
-            total += sum_token_fields(item)
-    return total

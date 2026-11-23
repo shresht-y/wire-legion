@@ -1,6 +1,6 @@
 {
   "loop": "build",
-  "project": "RootNote",
+  "project": "my-app",
   "issue": 123,
   "goal": "Describe the change in two or three sentences: what should be true when this is done.",
   "acceptance": [
@@ -9,7 +9,7 @@
   ],
   "checks": ["npm test", "npm run typecheck"],
   "protected_paths": ["tests/**", ".github/**", "package-lock.json"],
-  "context": ["src/relevant/area/", "vault: Projects/RootNote.md#Gotchas"],
+  "context": ["src/relevant/area/", "vault: Projects/my-app.md#Gotchas"],
   "max_iterations": 8,
   "iteration_timeout_min": 25,
   "token_budget": 150000000

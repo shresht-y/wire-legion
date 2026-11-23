@@ -1,8 +1,8 @@
 # Projects the legion may work on. Add one table per repo, then create its labels (Phase 2: `legion setup-labels`).
 
-[projects.RootNote]
-repo = "your-github-user/RootNote"       # GitHub slug (owner/name)
+[projects.my-app]
+repo = "your-github-user/my-app"       # GitHub slug (owner/name)
 default_branch = "main"
 checks = ["npm test", "npm run typecheck"]
 protected_paths = ["tests/**", ".github/**"]
-vault_hub = "Projects/RootNote.md"
+vault_hub = "Projects/my-app.md"

@@ -34,11 +34,11 @@ Host setup (WSL2 on Windows, Tailscale, herdr, hcom): [docs/host-setup.md](docs/
 
 ## Running one loop by hand
 ```bash
-mkdir -p ~/wire-legion-config/tasks/RootNote-123
-cp templates/spec.json ~/wire-legion-config/tasks/RootNote-123/spec.json   # then edit it
-legion validate ~/wire-legion-config/tasks/RootNote-123/spec.json
-git -C ~/legion/repos/RootNote worktree add ~/legion/worktrees/RootNote/123 -b legion/123-short-name
-legion spawn ~/wire-legion-config/tasks/RootNote-123 --worktree ~/legion/worktrees/RootNote/123
+mkdir -p ~/wire-legion-config/tasks/my-app-123
+cp templates/spec.json ~/wire-legion-config/tasks/my-app-123/spec.json   # then edit it
+legion validate ~/wire-legion-config/tasks/my-app-123/spec.json
+git -C ~/legion/repos/my-app worktree add ~/legion/worktrees/my-app/123 -b legion/123-short-name
+legion spawn ~/wire-legion-config/tasks/my-app-123 --worktree ~/legion/worktrees/my-app/123
 ```
 `legion pause` stops loops at their next iteration boundary; `legion resume` clears it; `legion status` lists outcomes.
 

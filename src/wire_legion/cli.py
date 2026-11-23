@@ -180,14 +180,13 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    tasks = config_dir(args.config) / "tasks"
-    if not tasks.is_dir():
-        print("no tasks yet")
-        return 0
-    for task in sorted(p for p in tasks.iterdir() if p.is_dir()):
-        report = task / "report.json"
-        state = json.loads(report.read_text(encoding="utf-8")) if report.exists() else {}
-        print(f"{task.name:40} {state.get('outcome', 'not run'):12} {state.get('reason', '')}")
+    from wire_legion import statusview
+
+    cfg = config_dir(args.config)
+    if args.watch is not None and not args.json:
+        statusview.watch(cfg, max(args.watch, 1.0), show_all=args.all)
+    else:
+        statusview.show(cfg, as_json=args.json, show_all=args.all)
     return 0
 
 
@@ -230,7 +229,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_pause)
     p = sub.add_parser("resume", help="clear the pause flag")
     p.set_defaults(func=cmd_resume)
-    sub.add_parser("status", help="list tasks and their last outcome").set_defaults(func=cmd_status)
+    p = sub.add_parser("status", help="what the legion is doing now: running loops, recent outcomes, plan usage")
+    p.add_argument("--watch", nargs="?", type=float, const=10.0, metavar="SECONDS",
+                   help="redraw every SECONDS (default 10) until Ctrl+C")
+    p.add_argument("--json", action="store_true", help="print the snapshot as JSON")
+    p.add_argument("--all", action="store_true", help="list every finished and not-yet-run task")
+    p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("init-config", help="create a private wire-legion-config folder from the example")
     p.add_argument("path")

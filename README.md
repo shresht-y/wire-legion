@@ -40,7 +40,27 @@ legion validate ~/wire-legion-config/tasks/my-app-123/spec.json
 git -C ~/legion/repos/my-app worktree add ~/legion/worktrees/my-app/123 -b legion/123-short-name
 legion spawn ~/wire-legion-config/tasks/my-app-123 --worktree ~/legion/worktrees/my-app/123
 ```
-`legion pause` stops loops at their next iteration boundary; `legion resume` clears it; `legion status` lists outcomes.
+`legion pause` stops loops at their next iteration boundary; `legion resume` clears it.
+
+## Seeing what the legion is doing
+```bash
+legion status            # one snapshot
+legion status --watch    # redraw every 10 s until Ctrl+C (--watch 30 for every 30 s)
+legion status --json     # the same snapshot as JSON, for scripts and the foreman
+legion status --all      # also list every finished and not-yet-run task
+```
+It shows the Claude plan's 5-hour and weekly usage with their reset times, then each running loop: its task, the
+current iteration and how long it has run, tokens used against the spec's `token_budget`, and the last few iteration
+outcomes. Finished tasks follow with their outcome and reason. It fits a phone screen, so over SSH or mosh
+(for example Termius on Tailscale) it is a quicker look than attaching to herdr.
+
+The view only reads files; loops never depend on it. Its sources:
+- `<task>/live.json`, written by the driver at each iteration start and removed when the loop ends. A loop whose
+  driver process is gone (or, from another host, is well past its time limit) shows as `stale`.
+- `<task>/iterations.jsonl` and `<task>/report.json`, written by the driver.
+- `<worktree>/.legion/ratelimits.json`, written by the status-line hook; the freshest reading across tasks is shown.
+
+Graphs and history are planned separately (Grafana, `legion dashboard`); this view is only the live state.
 
 ## Layout
 | Path | What |

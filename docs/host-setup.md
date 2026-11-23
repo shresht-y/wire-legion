@@ -3,12 +3,15 @@
 The legion runs in its own WSL2 distro, `legion`, on a Windows machine you keep using as normal. Nothing gets wiped.
 The same steps work on both hosts:
 
-| | Old laptop (normal host) | Desktop (vacation host) |
+| | Old laptop (main host) | Desktop (backup, for trips) |
 |---|---|---|
-| `.wslconfig` `memory=` | `12GB` of 16 | `16GB`–`18GB` of 24 |
+| `.wslconfig` | `memory=12GB`, `processors=4`, `vmIdleTimeout=-1` | `memory=16GB` of 31; `vmIdleTimeout=-1` only before a trip |
 | Loops at once | 1–2 | 2–3 |
-| Tailscale | inside the `legion` distro | on Windows, with `networkingMode=mirrored` |
-| sshd port inside the distro | 22 | 2222 (Windows may already use 22) |
+| Tailscale | inside the distro, `legion-laptop` | inside the distro, `legion-desktop` |
+| sshd port inside the distro | 22 | 22 |
+| Keepalive task (step 4) | enabled | registered **disabled**; enabled only before a trip |
+
+The desktop is your everyday machine, so the legion only runs there while you travel. See [Before a trip](#before-a-trip-desktop).
 
 About an hour per host. **(Windows)** steps run in an admin PowerShell; **(legion)** steps run inside the distro.
 Items marked **VERIFY** are untested assumptions: record what you see in `docs/phase0-findings.md`.
@@ -51,13 +54,16 @@ wsl --import legion C:\WSL\legion $env:TEMP\ubuntu.tar
 `%UserProfile%\.wslconfig` applies to **every** WSL distro on the machine, including any you use yourself:
 ```ini
 [wsl2]
-memory=12GB              # desktop: 16GB-18GB
+memory=12GB              # desktop: 16GB, and no processors= line
 processors=4
-vmIdleTimeout=-1         # don't shut the VM down when idle
-# desktop only:
-# networkingMode=mirrored
+vmIdleTimeout=-1         # don't shut the VM down when idle (desktop: leave commented until a trip)
 ```
-Run `wsl --shutdown` after changing it.
+Run `wsl --shutdown` after changing it. If Docker Desktop is installed, its distro shares this VM and these limits.
+
+A distro made with `--no-launch` (as on both hosts) has only root: create the user with
+`wsl -d legion -u root -- adduser --disabled-password --gecos "" legion` and `usermod -aG sudo legion`.
+Its password stays locked, so `sudo` doesn't work. Do admin work from Windows with `wsl -d legion -u root -- …`,
+or set a password with `wsl -d legion -u root -- passwd legion` if you want `sudo` over SSH.
 
 ## 3. Isolate the distro (legion)
 
@@ -95,6 +101,8 @@ $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName "Legion keepalive" -Action $action -Trigger $trigger -Settings $settings
 Start-ScheduledTask -TaskName "Legion keepalive"
+# desktop: instead of starting it, turn it off until a trip
+# Disable-ScheduledTask -TaskName "Legion keepalive"
 ```
 `ExecutionTimeLimit` zero matters: by default Task Scheduler kills tasks after 72 hours.
 **VERIFY** that `conhost --headless` keeps the window hidden. If a console window appears, use a `.vbs` launcher instead.
@@ -126,30 +134,21 @@ sudo tee /etc/ssh/sshd_config.d/legion.conf >/dev/null <<'EOF'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
-# desktop only (Windows may already use 22):
-# Port 2222
 EOF
 sudo systemctl enable --now ssh
 ```
 
 ## 6. Tailscale (private network, free)
 
-**Laptop: Tailscale inside the distro.** It becomes its own tailnet machine, `legion-laptop`; laptop Windows doesn't need Tailscale.
+**Both hosts: Tailscale inside the distro.** Each distro becomes its own tailnet machine (`legion-laptop`, `legion-desktop`); Windows doesn't need Tailscale.
 ```bash
 curl -fsSL https://tailscale.com/install.sh | sh
-sudo tailscale up --hostname legion-laptop
+sudo tailscale up --hostname legion-laptop      # or, with no sudo password: wsl -d legion -u root -- tailscale up --hostname legion-desktop
 ```
+For the desktop, turn on **Disable key expiry** for `legion-desktop` in the Tailscale admin console. It's off for weeks at a time, and an expired key would only show up when you're away.
 
-**Desktop: Tailscale on Windows plus mirrored networking.** Tailscale advises against running it on both Windows and inside WSL on the same machine.
-1. Install Tailscale for Windows and sign in. Name the machine `legion-desktop`.
-2. Set `networkingMode=mirrored` in `.wslconfig` (step 2), then `wsl --shutdown`.
-3. Allow inbound SSH (port 2222) and mosh through the WSL (Hyper-V) firewall:
-   ```powershell
-   $wsl = '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'
-   New-NetFirewallHyperVRule -Name legion-ssh  -DisplayName "legion ssh"  -Direction Inbound -VMCreatorId $wsl -Protocol TCP -LocalPorts 2222
-   New-NetFirewallHyperVRule -Name legion-mosh -DisplayName "legion mosh" -Direction Inbound -VMCreatorId $wsl -Protocol UDP -LocalPorts 60000-61000
-   ```
-   **VERIFY**: from your phone, `ssh -p 2222 legion@legion-desktop` connects.
+The desktop originally planned Tailscale on Windows plus WSL `networkingMode=mirrored` and Hyper-V firewall rules. It was dropped on 2026-11-23:
+the laptop's way was already proven, needs no admin steps, and mirrored mode would also change networking for Docker Desktop, which shares the WSL VM.
 
 Never open the router to it, and never use Tailscale Funnel. Nothing should be reachable from the public internet.
 
@@ -158,22 +157,24 @@ Never open the router to it, and never use Tailscale Funnel. Nothing should be r
 ## 7. Agent tools (legion)
 
 ```bash
-curl -fsSL https://claude.ai/install.sh | bash     # Claude Code (native installer; check code.claude.com if this changed)
+curl -fsSL https://claude.ai/install.sh | bash -s 2.1.330   # Claude Code, pinned (see below)
 claude                                             # log in once, run /sandbox to confirm the sandbox is available, then exit
 curl -fsSL https://herdr.dev/install.sh | sh       # herdr
-uv tool install hcom                               # not uvx: unsupported since 0.7.31
+uv tool install hcom==0.7.31                       # not uvx: unsupported since 0.7.31
 herdr integration install claude
 hcom config terminal --info                        # confirm the herdr preset is listed, then:
 hcom config terminal herdr
 hcom config auto_subscribe blocked,stopped,collision
 ```
-Pin versions once the pilot works: record `herdr --version`, `hcom --version` and `claude --version` in `docs/phase0-findings.md`.
+Record `herdr --version`, `hcom --version` and `claude --version` in `docs/phase0-findings.md`.
 
-In `~/.claude/settings.json` (user scope, `legion` user only):
+In `~/.claude/settings.json` (user scope, `legion` user only), merged into what `herdr integration install` wrote:
 ```json
-{ "permissions": { "denyInsteadOfPrompting": true } }
+{ "permissions": { "denyInsteadOfPrompting": true }, "env": { "DISABLE_AUTOUPDATER": "1" } }
 ```
-This way an unattended agent gets a "no" instead of sitting at an approval prompt.
+- `denyInsteadOfPrompting`: an unattended agent gets a "no" instead of sitting at an approval prompt.
+- `DISABLE_AUTOUPDATER`: Claude Code updates itself on first run (the desktop jumped from 2.1.330 to 2.1.331 at login). The hcom backend parses Claude Code's session log, checked on `VERIFIED_CLAUDE_VERSION` in `backends/hcom.py`, and `legion doctor` warns on any other version. After setting it, rerun the pinned installer.
+  Upgrade on purpose: rerun the backend checks in `phase0-findings.md`, then bump `VERIFIED_CLAUDE_VERSION` and the version here.
 
 ## 8. Run herdr as a service (legion)
 
@@ -213,7 +214,7 @@ legion doctor
 
 From your desktop or phone, over Tailscale:
 ```bash
-ssh legion@legion-laptop                       # desktop host: ssh -p 2222 legion@legion-desktop
+ssh legion@legion-laptop                       # or legion@legion-desktop
 herdr session attach legion                    # Ctrl+b q detaches
 herdr --remote legion-laptop --session legion  # from a desktop with herdr installed
 ```
@@ -231,8 +232,23 @@ Reboot Windows. After it signs in automatically, `systemctl --user status herdr`
 wsl --export legion D:\Backups\legion-phase0.tar
 Start-ScheduledTask -TaskName "Legion keepalive"   # the export stops the distro; this starts it again
 ```
-`wsl --import legion C:\WSL\legion D:\Backups\legion-phase0.tar` rolls the whole host back. The same tar can seed the desktop:
-import it there, then redo the `.wslconfig` from step 2, plus steps 4, 5 (sshd port) and 6, for that machine.
+`wsl --import legion C:\WSL\legion D:\Backups\legion-phase0.tar` rolls the whole host back. (Desktop: `C:\Backups\legion-desktop-phase0.tar`; it has no D:.)
+Each host was set up separately. To seed one host from the other's tar instead, import it, then run `tailscale logout` and `tailscale up` with the new hostname so the two don't share a tailnet identity, and redo step 2's `.wslconfig` and step 4.
+
+## Before a trip (desktop)
+
+The desktop's distro normally stops seconds after you close it. To run the legion there while you're away:
+1. On the laptop: `wsl -d legion -- legion pause`, and let the current iteration finish (or just shut the laptop down).
+2. On the desktop:
+   - Uncomment `vmIdleTimeout=-1` in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`.
+   - Run `Enable-ScheduledTask -TaskName "Legion keepalive"`, then `Start-ScheduledTask -TaskName "Legion keepalive"`.
+   - Pull the latest code and config, so the desktop runs what the laptop last pushed: `wsl -d legion -- bash -lc "git -C ~/legion/wire-legion pull && git -C ~/wire-legion-config pull"`.
+   - Run `wsl -d legion -- bash -lc "legion doctor"`.
+3. Set the desktop's power settings so it doesn't sleep on AC (step 1), and set up auto sign-in if it may reboot while you're away.
+4. From your phone, check that Termius reaches `legion-desktop`.
+5. Phase 2: `legion resume --takeover` moves the paused tasks over.
+
+When you're back: `Disable-ScheduledTask -TaskName "Legion keepalive"`, comment `vmIdleTimeout` out again, then `wsl --shutdown`.
 
 ## Planned shutdowns
 

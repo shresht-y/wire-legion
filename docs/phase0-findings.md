@@ -16,11 +16,36 @@ Code changes this phase made in the driver and backends:
 - waiting out Pro usage limits;
 - the sandbox escape fix.
 
+**Desktop host (backup): complete, 2026-11-23.** See [Desktop host](#desktop-host) below.
+
 Left before the Phase 2 pilot:
-- **Desktop host:** same guide, desktop column. Due before the first trip.
-- **Fine-grained GitHub token:** swap the broad OAuth login for one limited to the legion's repos (step 9 below).
+- **Laptop: pin Claude Code.** Claude Code updates itself (the desktop went 2.1.330 → 2.1.331 at login), so the laptop has probably moved too.
+  Set `"env": {"DISABLE_AUTOUPDATER": "1"}` in `~/.claude/settings.json` and rerun `curl -fsSL https://claude.ai/install.sh | bash -s 2.1.330` (host-setup step 7). `legion doctor` then stops warning.
+- **Fine-grained GitHub token (laptop):** swap the broad OAuth login for one limited to the legion's repos (step 9 below). The desktop already uses one.
 - **First live `gh`/`git push` from an agent:** they go through the sandbox exclusion, but have no live run yet.
 - **Overnight idle check (optional):** with nothing touching WSL at all.
+
+## Desktop host
+
+Windows 11 **Pro** (so the Hyper-V fallback is available here), 31 GB RAM, WSL 2.7.10, Docker Desktop installed (its `docker-desktop` distro shares the WSL VM). Set up from a Claude Code session on the desktop; the owner did the three sign-ins.
+
+| Step | Status | Result |
+|---|---|---|
+| 2. Distro | **PASS** | `wsl --install -d Ubuntu-24.04 --name legion --no-launch` worked on WSL 2.7.10 without `wsl --update`. `.wslconfig` is new: `memory=16GB` only (about the default for 31 GB, so Docker Desktop is unaffected), with `vmIdleTimeout=-1` commented until a trip. `legion` user created as root with a locked password, in `sudo`. Admin work goes through `wsl -d legion -u root`. |
+| 3. Isolation | **PASS** | `/mnt/c` empty, `cmd.exe` not found, systemd `running`, `nproc` 16, 15 GiB total. |
+| 4. Keepalive | **Registered, disabled** | Same task as the laptop, registered without admin, then `Disable-ScheduledTask`. Enabled only before a trip (host-setup, *Before a trip*). Not tested on this host. |
+| 5. Packages, SSH | **PASS** | Same packages and versions as the laptop. sshd key-only on **port 22** (`sshd -T`). `authorized_keys` holds the phone key (`termius-phone`, SHA256:C2WZ07qS…). Git identity `Wire Legion` with the no-reply address. |
+| 6. Tailscale | **PASS** | **Inside the distro, like the laptop** (owner's decision; the Windows + mirrored plan was dropped). `tailscale status` shows `legion-desktop` with `legion-laptop` and the phone. **Owner to do:** disable key expiry for `legion-desktop`, and confirm Termius reaches it. |
+| 7. Agent tools | **PASS** | Claude Code logged in (claude.ai, Pro). It **updated itself to 2.1.331** at login, so `legion doctor` warned. Pinned back: `DISABLE_AUTOUPDATER=1` in the user settings `env`, then the installer with `2.1.330`. herdr 0.9.5, hcom 0.7.31, `denyInsteadOfPrompting` merged next to herdr's hook. |
+| 8. herdr service | **PASS** | Linger on, `herdr.service` active. |
+| 9. Install | **PASS** | Fine-grained token (`github_pat_…`) from the start. Both repos cloned with `gh`; `legion doctor` exit 0, no warnings after the pin. |
+| 10. End-to-end | **PASS** | The real `HcomBackend` with the full per-task settings (`write_settings`, a `research` spec) in `~/phase0-test` (trusted by the owner first): the agent ran `hcom send`, the message arrived, `wait` returned `idle` after the real finish, and `tokens` read 95,969 from `cost-state` after `stop`. herdr made its own workspace. |
+| 11. Backup | **PASS** | `wsl --export legion C:\Backups\legion-desktop-phase0.tar`: 3.30 GB in 26 s. No restart needed afterwards, since the keepalive is off. |
+
+**Scripting the distro from Windows PowerShell 5.1**, gotchas found here:
+- Inner double quotes in `wsl -- bash -c '…'` get mangled, so copy a script in and run `bash <file>`.
+- `\\wsl.localhost\legion\…` writes as the default user (`legion`), so it can't write to `/root`.
+- With the keepalive off, the distro stops seconds after the last `wsl.exe` command and `/tmp` is emptied at each start, so files copied to `/tmp` vanished before the next call. Stage files in `~/.setup` instead.
 
 ## VERIFY items
 
@@ -30,7 +55,7 @@ Left before the Phase 2 pilot:
 | `conhost --headless` keeps the keepalive window hidden | **PASS** | No process in the keepalive tree (`conhost` → `wsl.exe` → `wslhost`) owns a window. After the reboot the owner saw no window at logon either. |
 | Keepalive: still running after 30 min with no terminals | **PASS, with a caveat** | After 33 min `wsl -l -v` shows `legion` **Running**, and the keepalive's `sleep infinity` had been up 33:20, so the distro never restarted. Caveat: setup commands were still running in the distro for the first ~20 min, so only the last ~13 min were truly idle. Rerun once with nothing touching WSL (overnight is easiest). |
 | Keepalive: running after a reboot plus auto sign-in | **PASS** | Windows booted at 16:04:22 and signed in on its own. The keepalive task ran at 16:04:46 and `legion` was **Running** before anything else touched WSL. Inside: systemd `running`, `herdr.service` active from 16:04:59 with its `legion` workspace intact, sshd, Docker and Tailscale (`legion-laptop`) up, linger on. |
-| Desktop: SSH and mosh over mirrored networking + Tailscale on Windows | **N/A** | Desktop host only. |
+| Desktop: SSH and mosh over mirrored networking + Tailscale on Windows | **Dropped** | The desktop uses Tailscale inside the distro, like the laptop (see Desktop host). |
 | `hcom claude … --json`: which field holds the agent name | **PASS** | The name is in **`names[0]`**: `{"action":"launch","batch_id":"…","errors":[],"failed":0,"launched":1,"log_files":[],"names":["hana"],"readiness":null,"requested":1,"tag":"p0","tool":"claude"}`. `launched` is a **count**, not a list. `hcom list` shows the agent as `p0-hana` (tag prefix); `hcom kill hana` accepted the bare name. The original `HcomBackend.start` didn't read `names` (fixed; see Backend changes). |
 | `hcom events --idle <name> --wait N`: exit code on idle and on timeout | **PASS** | Idle: exits **0** and prints the matching status event, e.g. `{"data":{"context":"","session":"…","status":"listening"},"id":11,"instance":"vela","ts":"…","type":"status"}`. Timeout: prints `{"timed_out":true}` and exits **1** (seen for a nonexistent name, and for an agent stuck at the trust prompt with `--wait 180`, `15` and `10`, each returning right at the limit). **It matches history; see below.** |
 | `hcom transcript <name> --detailed --json`: where token counts appear | **PASS** | A JSON **array of exchanges**, each `{action, edits, ended_on_error, errors, files, position, timestamp, tools, usage, user}`. Tokens are in `usage`: `{"input":4,"output":278,"cache_read":58694,"cache_write":23212,"reasoning":131}`. No key ends in `tokens`, so the original `sum_token_fields` returned 0 (fixed; see Backend changes). By default it covers only the **last 10 exchanges** (`--last N`, or a range such as `1-`, for all). With no transcript yet: exit 1, `No model transcript is registered for <name>`. It covers only the main conversation, so the backend now counts tokens from Claude Code's `cost-state` instead (see Backend changes). |

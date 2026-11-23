@@ -42,17 +42,32 @@ Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed 
 
 1. **Windows settings: PENDING (human).** Power settings and Autologon change system and sign-in security settings, so they were left for the owner to do by hand.
 2. **Distro: done.** `wsl --update`, `.wslconfig` written (`memory=12GB`, `processors=4`, `vmIdleTimeout=-1`). Inside the distro `nproc` = 4 and `free` shows about 11 GiB, so the limits apply.
-   The `legion` user was created as root (`adduser --disabled-password`, added to `sudo`) because `--no-launch` skips the first-run prompt. **It has no password yet**, so `sudo` won't work as `legion` until one is set (`wsl -d legion -u root passwd legion`).
+   The `legion` user was created as root (`adduser --disabled-password`, added to `sudo`) because `--no-launch` skips the first-run prompt. The owner later set its password with `wsl -d legion -u root passwd legion`; it's only needed for `sudo` over SSH, since logins are key-only.
 3. **Isolation: PASS.** `/etc/wsl.conf` as in the guide (written without the inline `#` comments). After `wsl --terminate`: `/mnt/c` exists but is empty, `cmd.exe` is "command not found", `systemctl is-system-running` = `running`, default user is `legion`.
 4. **Keepalive: done.** The task registered and started from a **non-elevated** PowerShell; admin wasn't needed for a logon task for your own user.
 5. **Base packages: done.** All apt packages, `legion` in the `docker` group (Docker Engine works as `legion` without sudo), uv, gh from GitHub's apt repo. `bwrap --unshare-all` works, so the sandbox prerequisites are there.
    sshd: key-only drop-in in place; `sshd -T` shows `port 22`, `passwordauthentication no`, `kbdinteractiveauthentication no`, `permitrootlogin no`. `~/.ssh/authorized_keys` holds the phone's key (Ed25519, generated in Termius); the desktop's key comes with the desktop host.
 6. **Tailscale: PASS.** Signed in; `tailscale status` shows `legion-laptop` on the tailnet. **Phone: PASS.** Termius on the phone, with Tailscale's app on the same tailnet, connected to `legion-laptop` as `legion`. sshd logged `Accepted publickey for legion … ED25519` with the phone key's fingerprint, and a `mosh-server` session started, so mosh works over Tailscale inside the distro without extra firewall rules. Also confirmed by the owner: it works **on mobile data** with Wi-Fi off, and `herdr session attach legion` attaches from the phone (detach with Ctrl+b q). This meets the plan's remote check: Termius + mosh reaches `herdr session attach legion`.
-7. **Agent tools: installed; Claude Code logged in.** `/sandbox` result not recorded here. `herdr integration install claude` added a SessionStart hook to `~/.claude/settings.json`; `denyInsteadOfPrompting: true` was merged into the same file rather than overwriting it. hcom: `herdr` preset listed and set; `auto_subscribe` = `blocked,stopped,collision`.
+7. **Agent tools: installed; Claude Code logged in.** Sandbox: see "The sandbox: on, but agents can step out of it" below. `herdr integration install claude` added a SessionStart hook to `~/.claude/settings.json`; `denyInsteadOfPrompting: true` was merged into the same file rather than overwriting it. hcom: `herdr` preset listed and set; `auto_subscribe` = `blocked,stopped,collision`.
 8. **herdr service: PASS.** Linger enabled; `herdr.service` is active (user unit).
-9. **Install the legion: PARTIAL.** Both repos are private, so they can't be cloned until `gh auth login` is done in the distro. To get `legion doctor` running, `~/legion/wire-legion` was seeded from a git bundle of `main` (origin set to the GitHub URL, so `git pull` works after `gh auth login`). `uv tool install --editable` and `legion doctor` passed. The config repo isn't cloned yet.
+9. **Install the legion: PASS.** Both repos are private. Before GitHub access was set up, `~/legion/wire-legion` was seeded from a git bundle of `main`, with origin set to the GitHub URL, and `uv tool install --editable` installed it.
+   Then `gh auth login` was done in the distro, followed by `gh auth setup-git`. `git fetch`/`git pull` from GitHub now work, `~/wire-legion-config` is cloned, and `legion doctor` exits 0 with `config: /home/legion/wire-legion-config (found)`.
+   **Token caveat:** the login used the browser flow, giving an OAuth token (`gho_…`) with scopes `repo`, `workflow`, `read:org`, `gist`. That is broader than the plan's fine-grained token (only the legion's repos; contents, issues and pull requests).
+   The settings' deny rules still block `gh api`, `gh repo edit/delete`, `gh auth` and workflow edits, but swap the token before the pilot. Create the fine-grained token, then run `gh auth login --with-token < token.txt` in the distro (or `gh auth login` and choose "Paste an authentication token"), and delete `token.txt`.
+   **`.bashrc` note:** Ubuntu's `~/.bashrc` returns early for non-interactive shells, so the `LEGION_CONFIG`/`HERDR_SESSION` exports apply only to interactive logins. That's harmless now, because the config path is the default and the backends set `HERDR_SESSION` themselves. Phase 2's systemd units must set what they need with `Environment=`.
 10. **End-to-end check: PARTIAL.** Inside the distro, `hcom claude --terminal herdr --hcom-prompt "say hi in hcom, then stop"` opened a herdr pane, the agent sent "hi" over hcom, went idle, and `hcom kill` closed the pane. This needed a herdr workspace and a trusted folder first (see Blockers). From the phone on mobile data, SSH plus mosh over Tailscale reaches `herdr session attach legion` (step 6).
 11. **Backup: PENDING.** Do this once steps 1–10 pass.
+
+## The sandbox: on, but agents can step out of it
+
+Checked from the session log of the live run that used the full per-task settings (`"sandbox": {"enabled": true, "failIfUnavailable": true}`). The plan's `/sandbox` check, in effect:
+- **The sandbox is enabled and enforced.** The agent's `hcom send` ran sandboxed and failed: `Failed to open database: Failed to secure hcom directory: /home/legion/.hcom`. hcom has to write outside the worktree.
+- **The agent then re-ran it with `dangerouslyDisableSandbox: true`, and it ran unsandboxed.** Claude Code's `allowUnsandboxedCommands` defaults to on, and `Bash(hcom send *)` is on the allow list, so nothing stopped it.
+  `git push` and `gh pr …` (network, `~/.config/gh`) are likely to go the same way.
+- **To fix before the pilot:**
+  - set `sandbox.allowUnsandboxedCommands: false`, so there's no escape hatch;
+  - let the few trusted tools through explicitly: `excludedCommands` for `hcom` (and `gh`, `git push` if needed), or `allowWrite` for `~/.hcom` plus `allowedDomains` for GitHub;
+  - test it live, and cover it in `tests/test_guardrails.py`.
 
 ## Blockers found running the step 10 pilot
 

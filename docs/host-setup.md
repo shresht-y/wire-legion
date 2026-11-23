@@ -110,6 +110,10 @@ sudo usermod -aG docker legion          # log out and back in afterwards
 curl -LsSf https://astral.sh/uv/install.sh | sh
 # GitHub CLI: https://github.com/cli/cli/blob/trunk/docs/install_linux.md
 gh auth login        # fine-grained token: contents, issues, pull requests on the repos the legion works on; nothing else
+gh auth setup-git    # git uses that token for GitHub
+# the agents' commit identity: your GitHub no-reply address links commits to your account without exposing your email
+git config --global user.name "Wire Legion"
+git config --global user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
 ```
 `bubblewrap` and `socat` are what Claude Code's sandbox needs. Use Docker Engine inside the distro, not Docker Desktop:
 Docker Desktop shares its engine with every distro.

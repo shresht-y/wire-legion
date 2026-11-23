@@ -78,7 +78,8 @@ Checked from the session log of the live run that used the full per-task setting
 
 `gh` and `git push` go through the same exclusion, but are first exercised live in the pilot (they need a real remote branch).
 
-**Also found:** the `legion` user has **no git identity** (`user.name`/`user.email` unset), so agents' commits fail. The test above used a repo-local identity. Set a global one before the pilot.
+**Also found:** the `legion` user had **no git identity** (`user.name`/`user.email` unset), so agents' commits would have failed. The test above used a repo-local identity.
+**Fixed:** a global identity is now set: `Wire Legion` with the owner's GitHub no-reply address (`<id>+<login>@users.noreply.github.com`). A test commit shows that author. The guide's step 5 now includes this, along with `gh auth setup-git`.
 
 ## Blockers found running the step 10 pilot
 

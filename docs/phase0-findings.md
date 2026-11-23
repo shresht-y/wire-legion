@@ -6,6 +6,22 @@ Date: 2026-11-23.
 
 Status key: **PASS** confirmed on this host · **PARTIAL** some of it confirmed · **PENDING** needs a human step first · **N/A** not for this host.
 
+## Phase 0 status
+
+**Laptop host: complete.** The `legion` distro is isolated and runs unattended. It survives a reboot with auto sign-in and is reachable from the phone over Tailscale (SSH + mosh to `herdr session attach legion`, on mobile data). Agents launch, run and finish through hcom/herdr with the full guardrail settings, and a backup is in `D:\Backups\legion-phase0.tar`.
+
+Code changes this phase made in the driver and backends:
+- the hcom launch, idle, background-work and token-count shapes;
+- herdr workspace/session handling;
+- waiting out Pro usage limits;
+- the sandbox escape fix.
+
+Left before the Phase 2 pilot:
+- **Desktop host:** same guide, desktop column. Due before the first trip.
+- **Fine-grained GitHub token:** swap the broad OAuth login for one limited to the legion's repos (step 9 below).
+- **First live `gh`/`git push` from an agent:** they go through the sandbox exclusion, but have no live run yet.
+- **Overnight idle check (optional):** with nothing touching WSL at all.
+
 ## VERIFY items
 
 | Item | Status | Result |

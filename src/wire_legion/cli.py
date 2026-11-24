@@ -211,7 +211,7 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         return 1
     gh = onboard.Gh()
     try:
-        plan = onboard.build_plan(gh, cfg, args.repo, checks_override=args.check)
+        plan = onboard.build_plan(gh, cfg, args.repo, checks_override=args.check, base_override=args.base)
         print(onboard.render_plan(plan, args.repo, applying=args.apply))
         if not args.apply:
             return 2 if plan.blocked else 0
@@ -268,6 +268,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("repo", help="owner/name")
     p.add_argument("--check", action="append", metavar="COMMAND",
                    help="a check command for a new project's entry (repeatable); replaces the detected ones")
+    p.add_argument("--base", metavar="BRANCH",
+                   help="a new project's base branch, where legion PRs go (default: develop, dev or development "
+                        "if the repo has one, else its default branch)")
     p.add_argument("--apply", action="store_true", help="make the changes (without it, only show the plan)")
     p.set_defaults(func=cmd_onboard)
 

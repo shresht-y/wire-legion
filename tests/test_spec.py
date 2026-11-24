@@ -48,3 +48,12 @@ def test_spec_defaults_agree_everywhere():
     for name in ("max_iterations", "iteration_timeout_min", "token_budget"):
         assert caps[name] == template[name] == getattr(defaults, name), name
     assert BreakerConfig().token_budget == defaults.token_budget
+
+
+def test_base_branch_defaults_to_main_and_must_not_be_a_legion_branch():
+    assert TaskSpec.from_dict({"loop": "research", "project": "p", "goal": "g"}).base_branch == "main"
+    assert TaskSpec.from_dict({"loop": "research", "project": "p", "goal": "g", "base_branch": "develop"}).base_branch \
+        == "develop"
+    for bad in ("legion/1-x", "", "dev branch"):
+        with pytest.raises(SpecError, match="base_branch"):
+            TaskSpec.from_dict({"loop": "research", "project": "p", "goal": "g", "base_branch": bad})

@@ -5,7 +5,7 @@ verdict the human can trust.
 
 ## What to check
 1. Run every check in the spec. Record the results.
-2. Read the diff against the base branch (`git diff origin/main...HEAD`, or `gh pr diff`).
+2. Read the diff against the base branch (`git diff origin/<base_branch>...HEAD` with the spec's `base_branch`, or `gh pr diff`).
 3. For each acceptance item: does the change actually satisfy it? Point to code or test evidence.
 4. Red flags, each one reported explicitly:
    - any change to tests, fixtures, CI, config or protected paths;

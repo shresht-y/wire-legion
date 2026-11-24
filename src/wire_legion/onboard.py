@@ -5,10 +5,14 @@ It reads the repo through `gh` (no clone needed), drafts its `projects.toml` ent
 
 - the `projects.toml` entry (an existing entry is kept as is; edit it by hand and re-run),
 - the labels in `labels.toml`,
-- the `legion-guard` workflow, through a pull request the owner merges,
-- branch protection on the default branch where GitHub allows it (public repos, or GitHub Pro),
+- the `legion-guard` workflow on the base branch, through a pull request the owner merges,
+- branch protection on the base and release branches where GitHub allows it (public repos, or GitHub Pro),
 - the repo's legion issues on the shared Projects board,
 - and the steps only the owner can take.
+
+The base branch is where legion branches start and where their PRs go. It is the default branch unless the
+project has a separate development branch (`develop`, `dev`, `development`): that becomes the base, and the
+default branch is the release branch, which the legion never targets.
 
 Nothing changes without `--apply`. Re-running it is safe: finished steps show as `ok`.
 """
@@ -34,6 +38,7 @@ LEGION_GIT_AUTHOR = "Wire Legion"  # the agents' git user.name (docs/host-setup.
 BOARD_TITLE = "Wire Legion"
 BOARD_FIELD = "Stage"
 BOARD_STAGES = ("Spec review", "Ready", "In progress", "Review", "Needs human", "Done")
+DEV_BRANCHES = ("develop", "dev", "development")  # a project with one of these works there, not on its default
 
 # runner(cmd, stdin) -> (returncode, stdout, stderr)
 Runner = Callable[[list[str], "str | None"], "tuple[int, str, str]"]
@@ -88,7 +93,9 @@ class Gh:
 @dataclass
 class RepoFacts:
     slug: str
-    default_branch: str
+    default_branch: str  # GitHub's default: the release branch when the project has a separate base
+    base_branch: str = ""  # where legion branches start and their PRs go
+    branches: list[str] = field(default_factory=list)
     private: bool = True
     archived: bool = False
     can_admin: bool = False
@@ -99,7 +106,7 @@ class RepoFacts:
     workflows: list[str] = field(default_factory=list)
     guard: tuple[str, str] | None = None  # (content, blob sha) of an existing legion-guard workflow
     open_onboard_pr: str | None = None
-    protection: str = "unknown"  # on | off | unavailable | unknown
+    protection: dict[str, str] = field(default_factory=dict)  # branch -> on | off | unavailable | unknown
     check_runs: list[str] = field(default_factory=list)
     labels: dict[str, tuple[str, str]] = field(default_factory=dict)  # name -> (colour, description)
 
@@ -111,7 +118,12 @@ def _decode(blob: dict) -> str:
     return base64.b64decode(blob.get("content", "")).decode("utf-8", errors="replace")
 
 
-def gather(gh: Gh, slug: str) -> RepoFacts:
+def guess_base(default_branch: str, branches: list[str]) -> str:
+    return next((b for b in DEV_BRANCHES if b in branches and b != default_branch), default_branch)
+
+
+def gather(gh: Gh, slug: str, base: str | None = None) -> RepoFacts:
+    """What onboard needs to know about the repo. `base`: the base branch if known; guessed otherwise."""
     status, meta = gh.api(f"repos/{slug}")
     if status != 200 or not isinstance(meta, dict):
         raise OnboardError(f"can't read {slug} with gh (HTTP {status}); check the name and `gh auth status`")
@@ -119,7 +131,12 @@ def gather(gh: Gh, slug: str) -> RepoFacts:
     facts = RepoFacts(slug=slug, default_branch=meta.get("default_branch") or "main",
                       private=bool(meta.get("private")), archived=bool(meta.get("archived")),
                       can_admin=bool(perms.get("admin")))
-    ref = f"?ref={facts.default_branch}"
+    status, branches = gh.api(f"repos/{slug}/branches?per_page=100")
+    facts.branches = [b["name"] for b in branches] if status == 200 and isinstance(branches, list) else []
+    facts.base_branch = base or guess_base(facts.default_branch, facts.branches)
+    if facts.branches and facts.base_branch not in facts.branches:
+        raise OnboardError(f"{slug} has no branch {facts.base_branch!r} (branches: {', '.join(facts.branches)})")
+    ref = f"?ref={facts.base_branch}"
     status, listing = gh.api(f"repos/{slug}/contents{ref}")
     if status != 200 or not isinstance(listing, list):
         facts.empty = True
@@ -139,12 +156,14 @@ def gather(gh: Gh, slug: str) -> RepoFacts:
         facts.guard = (_decode(blob), blob.get("sha", ""))
     status, pulls = gh.api(f"repos/{slug}/pulls?state=open&per_page=100")
     for pr in pulls if isinstance(pulls, list) else []:
-        if (pr.get("head") or {}).get("ref", "").startswith(GUARD_BRANCH_PREFIX):
+        if ((pr.get("head") or {}).get("ref", "").startswith(GUARD_BRANCH_PREFIX)
+                and (pr.get("base") or {}).get("ref") == facts.base_branch):
             facts.open_onboard_pr = pr.get("html_url")
-    status, _ = gh.api(f"repos/{slug}/branches/{facts.default_branch}/protection")
-    facts.protection = {200: "on", 404: "off", 403: "unavailable"}.get(status, "unknown")
-    if facts.protection == "off":
-        status, runs = gh.api(f"repos/{slug}/commits/{facts.default_branch}/check-runs?per_page=100")
+    for branch in dict.fromkeys((facts.base_branch, facts.default_branch)):
+        status, _ = gh.api(f"repos/{slug}/branches/{branch}/protection")
+        facts.protection[branch] = {200: "on", 404: "off", 403: "unavailable"}.get(status, "unknown")
+    if "off" in facts.protection.values():
+        status, runs = gh.api(f"repos/{slug}/commits/{facts.base_branch}/check-runs?per_page=100")
         if status == 200 and isinstance(runs, dict):
             facts.check_runs = sorted({run["name"] for run in runs.get("check_runs", [])})
     code, out, _ = gh.run("label", "list", "-R", slug, "--limit", "1000", "--json", "name,color,description")
@@ -227,7 +246,7 @@ def project_key(slug: str) -> str:
 
 def draft_entry(facts: RepoFacts, detected: Detected, checks_override: list[str] | None = None) -> dict:
     name = project_key(facts.slug)
-    return {"repo": facts.slug, "default_branch": facts.default_branch,
+    return {"repo": facts.slug, "default_branch": facts.default_branch, "base_branch": facts.base_branch,
             "checks": list(checks_override) if checks_override else detected.checks,
             "protected_paths": detected.protected_paths, "vault_hub": f"Projects/{name}.md"}
 
@@ -310,7 +329,7 @@ print(f"ok: {len(changed)} changed files, none protected")
 GUARD_PUSH_SCRIPT = r'''
 import json, os, subprocess, sys, time
 
-repo, author = os.environ["REPO"], os.environ["LEGION_AUTHOR"]
+repo, author, branch = os.environ["REPO"], os.environ["LEGION_AUTHOR"], os.environ["BRANCH"]
 commits = json.loads(os.environ.get("COMMITS") or "[]")
 
 def merged_prs(sha):
@@ -332,9 +351,9 @@ for c in commits:
 if not bad:
     print("ok: no legion commits outside a merged PR")
     sys.exit(0)
-body = "Commits by the legion reached the default branch without a merged pull request:\n\n" + "\n".join(
+body = f"Commits by the legion reached {branch} without a merged pull request:\n\n" + "\n".join(
     f"- {c['id'][:12]} {c['message'].splitlines()[0]}" for c in bad)
-subprocess.run(["gh", "issue", "create", "-R", repo, "--title", "Legion commits pushed straight to the default branch",
+subprocess.run(["gh", "issue", "create", "-R", repo, "--title", f"Legion commits pushed straight to {branch}",
                 "--label", "legion:needs-human", "--body", body], check=False)
 print("::error::" + body.replace("\n", " "))
 sys.exit(1)
@@ -348,7 +367,7 @@ on:
   pull_request_target:
     types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
-    branches: [@BRANCH@]
+    branches: [@BRANCHES@]
 permissions:
   contents: read
   pull-requests: read
@@ -376,14 +395,15 @@ jobs:
 @PATHS_SCRIPT@
           PY
   direct-push:
-    # The legion commits as "Wire Legion"; those commits must reach @BRANCH@ through a merged PR.
+    # The legion commits as "Wire Legion"; those commits may reach @BRANCHES@ only through merged PRs.
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - name: Flag legion commits pushed straight to @BRANCH@
+      - name: Flag legion commits pushed straight to ${{ github.ref_name }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
           COMMITS: ${{ toJSON(github.event.commits) }}
           LEGION_AUTHOR: @AUTHOR@
         run: |
@@ -393,9 +413,11 @@ jobs:
 """
 
 
-def guard_workflow(default_branch: str, protected_paths: list[str]) -> str:
+def guard_workflow(branches: list[str], protected_paths: list[str]) -> str:
+    """The workflow for a repo whose legion work lands on `branches` (the base, then the release branch).
+    Every branch gets the same file, so a release merge carries it over unchanged."""
     protected = json.dumps(protected_paths).replace("'", "''")  # YAML single-quoted string
-    return (GUARD_TEMPLATE.replace("@BRANCH@", default_branch)
+    return (GUARD_TEMPLATE.replace("@BRANCHES@", ", ".join(dict.fromkeys(branches)))
             .replace("@PROTECTED@", protected)
             .replace("@AUTHOR@", LEGION_GIT_AUTHOR)
             .replace("@PATHS_SCRIPT@", textwrap.indent(GUARD_PATHS_SCRIPT, " " * 10))
@@ -470,12 +492,15 @@ class Plan:
 
 
 def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None = None,
-               board_title: str = BOARD_TITLE) -> Plan:
+               board_title: str = BOARD_TITLE, base_override: str | None = None) -> Plan:
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug):
         raise OnboardError(f"expected owner/repo, got {slug!r}")
-    facts = gather(gh, slug)
-    detected = detect(facts)
     existing = find_project(load_projects(cfg), slug)
+    if existing:  # the entry wins: its base_branch, or its default_branch for entries written before base_branch
+        facts = gather(gh, slug, existing[1].get("base_branch") or existing[1].get("default_branch"))
+    else:
+        facts = gather(gh, slug, base_override)
+    detected = detect(facts)
     if existing:
         name, entry = existing
         entry_text = render_entry(name, entry)
@@ -483,7 +508,8 @@ def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None =
         name = project_key(slug)
         entry = draft_entry(facts, detected, checks_override)
         entry_text = render_entry(name, entry, detected)
-    branch = entry.get("default_branch") or facts.default_branch
+    branch = facts.base_branch
+    release = entry.get("default_branch") or facts.default_branch
     protected = list(entry.get("protected_paths", []))
     steps: list[Step] = []
     blocked = None
@@ -493,8 +519,15 @@ def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None =
         blocked = f"you need admin access to {slug} to set up labels and protection"
 
     # 1. projects.toml
+    if branch != release:
+        steps.append(Step("info", f"legion branches start from {branch} and their PRs go to {branch}; "
+                                  f"{release} is the release branch, which the legion never targets"))
     if existing:
         steps.append(Step("ok", f"projects.toml has [projects.{name}]; edit it there to change checks or paths"))
+        dev = guess_base(release, facts.branches)
+        if "base_branch" not in entry and dev != release:
+            steps.append(Step("info", f"the entry has no base_branch, so the legion works on {release}; if {dev} is "
+                                      f"the development branch, add base_branch = \"{dev}\" and re-run"))
     elif not entry["checks"]:
         blocked = blocked or "no checks: pass --check \"<command>\" (repeatable)"
         steps.append(Step("do", f"add [projects.{name}] to projects.toml (needs checks first)"))
@@ -527,7 +560,7 @@ def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None =
         steps.append(Step("ok", f"all {len(labels)} legion labels present"))
 
     # 3. guard workflow, by pull request
-    guard = guard_workflow(branch, protected)
+    guard = guard_workflow([branch, release], protected)
     if facts.empty:
         steps.append(Step("info", "the repo is empty: the guard workflow is added once it has a first commit"))
     elif facts.guard and facts.guard[0] == guard:
@@ -559,32 +592,38 @@ def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None =
             if status not in (200, 201) or not isinstance(pr, dict):
                 raise OnboardError(f"can't open the pull request (HTTP {status})")
             return f"opened {pr.get('html_url')}; merge it to turn the guard on"
-        steps.append(Step("do", f"{verb} {GUARD_PATH} through a pull request you merge", open_guard_pr))
+        steps.append(Step("do", f"{verb} {GUARD_PATH} on {branch} through a pull request you merge", open_guard_pr))
+    if branch != release and not facts.empty:
+        steps.append(Step("info", f"the guard reaches {release} with your next release merge from {branch}"))
 
-    # 4. branch protection where GitHub allows it
-    if facts.protection == "on":
-        steps.append(Step("ok", f"{branch} already has branch protection (left as it is)"))
-    elif facts.protection == "off":
-        checks_note = f"requiring {', '.join(facts.check_runs)}" if facts.check_runs else "no CI checks to require yet"
+    # 4. branch protection where GitHub allows it: the base branch and the release branch
+    for target, state in facts.protection.items():
+        if state == "on":
+            steps.append(Step("ok", f"{target} already has branch protection (left as it is)"))
+        elif state == "off":
+            checks_note = (f"requiring {', '.join(facts.check_runs)}" if facts.check_runs
+                           else "no CI checks to require yet")
 
-        def protect() -> str:
-            status, _ = gh.api(f"repos/{slug}/branches/{branch}/protection", "PUT", protection_body(facts.check_runs))
-            if status != 200:
-                raise OnboardError(f"branch protection failed (HTTP {status})")
-            return f"protected {branch}"
-        steps.append(Step("do", f"protect {branch}: PRs only, no force-push or deletion, admins included; "
-                                f"{checks_note}", protect))
-    elif facts.protection == "unavailable":
-        steps.append(Step("info", f"no branch protection: GitHub Free doesn't offer it on private repos. "
-                                  f"The guard workflow and the agents' deny rules stand in for it"))
+            def protect(target=target) -> str:
+                status, _ = gh.api(f"repos/{slug}/branches/{target}/protection", "PUT",
+                                   protection_body(facts.check_runs))
+                if status != 200:
+                    raise OnboardError(f"branch protection on {target} failed (HTTP {status})")
+                return f"protected {target}"
+            steps.append(Step("do", f"protect {target}: PRs only, no force-push or deletion, admins included; "
+                                    f"{checks_note}", protect))
+    if "unavailable" in facts.protection.values():
+        steps.append(Step("info", "no branch protection: GitHub Free doesn't offer it on private repos. "
+                                  "The guard workflow and the agents' deny rules stand in for it"))
 
     # 5. CI
     others = [w for w in facts.workflows if w != Path(GUARD_PATH).name]
     if not facts.empty:
         if others:
-            steps.append(Step("ok", f"CI workflows: {', '.join(others)}"))
+            steps.append(Step("ok", f"CI workflows on {branch}: {', '.join(others)}"))
         else:
-            steps.append(Step("you", "add CI that runs the project's checks; it is one of the four review signals"))
+            steps.append(Step("you", f"add CI on {branch} that runs the project's checks; legion PRs go there, "
+                                     "and CI is one of the four review signals"))
 
     # 6. the board
     board = gather_board(gh, slug, labels, board_title)
@@ -633,8 +672,8 @@ Adds the Wire Legion guard workflow, set up by `legion onboard`.
   (tests, CI, lockfiles and toolchain files, as listed in the legion's `projects.toml`), until the owner
   reviews it and adds the `human-approved-guardrails` label. It runs from the base branch
   (`pull_request_target`) and never checks out the PR's code.
-- **direct-push:** a push to the default branch that carries commits by the legion's git identity
-  ("Wire Legion") without a merged PR fails and opens a `legion:needs-human` issue.
+- **direct-push:** a push to a branch the legion's work lands on that carries commits by the legion's git
+  identity ("Wire Legion") without a merged PR fails and opens a `legion:needs-human` issue.
 
 This stands in for branch protection and CODEOWNERS, which GitHub Free doesn't offer on private repos.
 """

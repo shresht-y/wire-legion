@@ -26,7 +26,8 @@ def b64(text):
 class FakeGh:
     """Answers the gh commands onboard uses; mutations change the state, so a re-run sees them."""
 
-    def __init__(self, files=None, protection=403, project_scope=False, admin=True, issues=None, workflows=None):
+    def __init__(self, files=None, protection=403, project_scope=False, admin=True, issues=None, workflows=None,
+                 extra_branches=()):
         self.files = files if files is not None else {"Cargo.toml": CARGO_WS, "Cargo.lock": "", "clippy.toml": ""}
         self.dirs = {"crates"}
         self.workflows = workflows or []
@@ -36,7 +37,8 @@ class FakeGh:
         self.labels = {"bug": ("d73a4a", "Something isn't working")}
         self.issues = issues or {}
         self.pulls = []
-        self.branches = {"main": "abc1234def"}
+        self.branches = {"main": "abc1234def", **{b: "fed4321cba" for b in extra_branches}}
+        self.protected = {}
         self.projects = []
         self.fields = []
         self.items = []
@@ -93,6 +95,12 @@ class FakeGh:
             if path == base:
                 return 0, json.dumps({"default_branch": "main", "private": True, "archived": False,
                                       "permissions": {"admin": self.admin}}), ""
+            if path == f"{base}/branches?per_page=100":
+                return 0, json.dumps([{"name": b} for b in self.branches]), ""
+            ref = re.search(r"\?ref=([\w./-]+)$", path)
+            if ref and ref.group(1) not in self.branches:
+                return self.missing()
+            path = re.sub(r"\?ref=[\w./-]+$", "?ref=main", path)  # every branch has the same files here
             if path == f"{base}/contents?ref=main":
                 if not self.files:
                     return 1, '{"message":"This repository is empty."}', "gh: This repository is empty. (HTTP 404)"
@@ -108,14 +116,16 @@ class FakeGh:
                 return 0, json.dumps({"content": b64(self.files[m.group(1)]), "sha": "blob1"}), ""
             if path.startswith(f"{base}/pulls?"):
                 return 0, json.dumps(self.pulls), ""
-            if path == f"{base}/branches/main/protection":
+            m = re.fullmatch(re.escape(base) + r"/branches/(.+)/protection", path)
+            if m:
                 if self.protection == 403:
                     return 1, "{}", "gh: Upgrade to GitHub Pro or make this repository public. (HTTP 403)"
-                return (0, "{}", "") if self.protection == 200 else self.missing()
-            if path.startswith(f"{base}/commits/main/check-runs"):
+                return (0, "{}", "") if self.protection == 200 or m.group(1) in self.protected else self.missing()
+            if re.match(re.escape(base) + r"/commits/[\w./-]+/check-runs", path):
                 return 0, json.dumps({"check_runs": [{"name": "test"}, {"name": "lint"}]}), ""
-            if path == f"{base}/git/ref/heads/main":
-                return 0, json.dumps({"object": {"sha": self.branches["main"]}}), ""
+            m = re.fullmatch(re.escape(base) + r"/git/ref/heads/(.+)", path)
+            if m:
+                return 0, json.dumps({"object": {"sha": self.branches[m.group(1)]}}), ""
         if method == "POST" and path == f"{base}/git/refs":
             self.branches[body["ref"].removeprefix("refs/heads/")] = body["sha"]
             return 0, "{}", ""
@@ -124,11 +134,13 @@ class FakeGh:
             self.pending_guard = base64.b64decode(body["content"]).decode()
             return 0, "{}", ""
         if method == "POST" and path == f"{base}/pulls":
-            self.pulls.append({"head": {"ref": body["head"]}, "html_url": "https://github.com/x/pull/1"})
+            self.pulls.append({"head": {"ref": body["head"]}, "base": {"ref": body["base"]},
+                               "html_url": "https://github.com/x/pull/1"})
             return 0, json.dumps({"html_url": "https://github.com/x/pull/1"}), ""
-        if method == "PUT" and path == f"{base}/branches/main/protection":
+        m = re.fullmatch(re.escape(base) + r"/branches/(.+)/protection", path)
+        if method == "PUT" and m:
             self.protection_body = body
-            self.protection = 200
+            self.protected[m.group(1)] = body
             return 0, "{}", ""
         raise AssertionError(f"unexpected api call: {method} {path}")
 
@@ -224,8 +236,10 @@ def test_guard_paths_script_matches_like_the_spec(tmp_path, path, hit):
 
 
 def test_guard_workflow_embeds_the_scripts_and_paths():
-    text = guard_workflow("trunk", ["it's/**"])
+    text = guard_workflow(["trunk"], ["it's/**"])
     assert "branches: [trunk]" in text
+    assert "branches: [develop, main]" in guard_workflow(["develop", "main"], [])
+    assert "branches: [main]" in guard_workflow(["main", "main"], [])
     assert "PROTECTED: '[\"it''s/**\"]'" in text  # YAML single-quote escaping
     heredocs = re.findall(r"<<'PY'\n(.*?)\n {10}PY\n", text, re.S)
     assert [textwrap.dedent(h) for h in heredocs] == [GUARD_PATHS_SCRIPT, GUARD_PUSH_SCRIPT]
@@ -326,3 +340,45 @@ def test_cli_onboard_needs_a_config(tmp_path, capsys):
 def test_bad_slug(cfg):
     with pytest.raises(OnboardError):
         build_plan(Gh(FakeGh()), cfg, "not-a-slug")
+
+
+# ------------------------------------------------------------------ base branch (develop) vs release branch (main)
+
+def test_a_development_branch_becomes_the_base(cfg):
+    gh = FakeGh(extra_branches=["develop", "feature-x"], workflows=["ci.yml"])
+    plan = build_plan(Gh(gh), cfg, SLUG)
+    out = render_plan(plan, SLUG)
+    assert plan.entry["base_branch"] == "develop" and plan.entry["default_branch"] == "main"
+    assert "main is the release branch" in out
+    assert f"add {GUARD_PATH} on develop" in out
+    assert "CI workflows on develop" in out
+    apply_plan(plan)
+    assert gh.pulls[0]["base"]["ref"] == "develop"
+    assert "branches: [develop, main]" in gh.pending_guard
+    onboarding = [b for b in gh.branches if b.startswith("onboard/")]
+    assert onboarding == ["onboard/legion-guard-fed4321"]  # cut from develop, not main
+    entry = tomllib.loads((cfg / "projects.toml").read_text(encoding="utf-8"))["projects"]["widget"]
+    assert entry["base_branch"] == "develop"
+
+
+def test_base_can_be_given_and_must_exist(cfg):
+    gh = FakeGh(extra_branches=["develop", "next"])
+    assert build_plan(Gh(gh), cfg, SLUG, base_override="next").entry["base_branch"] == "next"
+    with pytest.raises(OnboardError, match="no branch 'nope'"):
+        build_plan(Gh(gh), cfg, SLUG, base_override="nope")
+    assert build_plan(Gh(FakeGh()), cfg, SLUG).entry["base_branch"] == "main"  # no dev branch: the default
+
+
+def test_an_older_entry_without_base_branch_keeps_working_on_its_default(cfg):
+    (cfg / "projects.toml").write_text(
+        '[projects.Widget]\nrepo = "someone/widget"\ndefault_branch = "main"\nchecks = ["make test"]\n'
+        'protected_paths = []\n', encoding="utf-8")
+    out = render_plan(build_plan(Gh(FakeGh(extra_branches=["develop"])), cfg, SLUG), SLUG)
+    assert f"add {GUARD_PATH} on main" in out
+    assert 'add base_branch = "develop"' in out
+
+
+def test_protection_covers_base_and_release_where_offered(cfg):
+    gh = FakeGh(protection=404, extra_branches=["develop"])
+    apply_plan(build_plan(Gh(gh), cfg, SLUG))
+    assert set(gh.protected) == {"develop", "main"}

@@ -26,6 +26,38 @@ RULES: list[tuple[str, str]] = [
     (r"\bchmod\s+-R\s+777\b", "chmod -R 777 is not allowed"),
 ]
 
+PUSH = re.compile(r"\bgit\s+push\b([^|;&]*)")
+PUSH_OPTS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+
+
+def push_outside_legion(command: str) -> str | None:
+    """Agents push only legion/* branches. Returns the first push target that isn't one.
+
+    Catches what permission globs can't: `legion/1-x:develop`, `HEAD:release`, `--all`, deleting another branch.
+    A bare `git push` or `git push origin HEAD` pushes the worktree's own legion/<issue> branch.
+    """
+    for match in PUSH.finditer(command):
+        try:
+            tokens = shlex.split(match.group(1), posix=True)
+        except ValueError:
+            tokens = match.group(1).split()
+        positional, skip = [], False
+        for token in tokens:
+            if skip:
+                skip = False
+            elif token in ("--all", "--mirror", "--branches"):
+                return token
+            elif token in PUSH_OPTS_WITH_VALUE:
+                skip = True
+            elif not token.startswith("-"):
+                positional.append(token)
+        for refspec in positional[1:]:  # the first is the remote
+            target = refspec.lstrip("+").split(":", 1)[-1].removeprefix("refs/heads/")
+            if target != "HEAD" and not target.startswith("legion/"):
+                return refspec
+    return None
+
+
 # Redirects (>) and tee into protected paths are already covered by Claude Code's Edit deny rules.
 MUTATING = re.compile(r"\b(sed\s+-i|perl\s+-[a-z]*i|rm|mv|cp|truncate|git\s+rm|git\s+mv|git\s+checkout\s+--|git\s+restore)\b")
 
@@ -76,6 +108,9 @@ def main() -> None:
     for pattern, reason in RULES:
         if re.search(pattern, command):
             deny(reason)
+    target = push_outside_legion(command)
+    if target:
+        deny(f"pushing {target} is not allowed; push only your legion/<issue> branch")
     hit = touches_protected(command, protected_patterns(payload.get("cwd", ".")))
     if hit:
         deny(f"{hit} is a protected path for this task (tests and config belong to the test loop or the human)")

@@ -6,7 +6,8 @@ Do one focused step of work, leave clear notes, and end your turn.
 
 ## Files you use (all in `.legion/` at the worktree root)
 - `prompt.md`: this prompt (read-only).
-- `spec.json`: your task spec (read-only). The goal, acceptance criteria, checks and protected paths.
+- `spec.json`: your task spec (read-only). The goal, acceptance criteria, checks, protected paths, and
+  `base_branch`: the branch your work started from and your pull request goes to (`gh pr create --base <base_branch>`).
 - `progress.md`: append-only notes between iterations. **Read it first.** At the end of your turn,
   append a short entry: what you did, what you learned, what the next iteration should do first.
   Never rewrite or delete earlier entries.
@@ -34,7 +35,8 @@ Do one focused step of work, leave clear notes, and end your turn.
 - Work only inside this worktree, on its `legion/<issue>` branch. Commit small, working steps with clear messages.
 - Never edit protected paths (see `spec.json`), the `.legion/` control files other than `progress.md`
   and `status.json`, `.claude/`, CI workflows, or git hooks. Never weaken, skip or delete tests to make them pass.
-- Never push to main, force-push, merge pull requests, or change repository settings.
+- Push only your `legion/<issue>` branch. Never push to the base branch, main or any other branch, force-push,
+  merge pull requests, or change repository settings.
 - If a tool call is denied, do not try to work around it. Record it and choose `stuck` if it blocks you.
 - Messages (hcom): message `@foreman` only when you are done, stuck, or have a question the spec can't answer.
   Look at another agent's work (`hcom transcript <name>`) only when the spec names it as a dependency.

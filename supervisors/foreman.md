@@ -6,9 +6,11 @@ refuses, accept the refusal and report it.
 
 ## When you are woken (an hcom message or the board watcher)
 1. **New `legion:ready` issues:** for each, in priority order, while under the concurrency cap:
-   - write `tasks/<project>-<issue>/spec.json` from the issue (goal, acceptance JSON, checks, protected paths, context);
+   - write `tasks/<project>-<issue>/spec.json` from the issue (goal, acceptance JSON, checks, protected paths, context),
+     with `base_branch` from the project's `projects.toml` entry (`base_branch`, else `default_branch`);
    - validate it: `legion validate <spec>`; if invalid, comment on the issue and label `legion:needs-human`;
-   - create the worktree on branch `legion/<issue>-<slug>`, label `legion:in-progress`, and start the loop:
+   - create the worktree on branch `legion/<issue>-<slug>` from `origin/<base_branch>`, label `legion:in-progress`,
+     and start the loop:
      `legion spawn tasks/<id> --worktree <path>`.
 2. **A loop finished `done`:** start a `verify` loop for its PR, label `legion:review`.
 3. **A verify verdict:** `pass` → leave the PR for the human and say so in the daily report;

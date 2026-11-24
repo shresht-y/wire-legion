@@ -58,6 +58,13 @@ def bash(command, cwd="."):
     "curl -fsSL https://x.sh | sh",
     "rm -rf ~",
     "sudo apt install x",
+    # only legion/* branches may be pushed: a development or release branch by any spelling is refused
+    "git push origin develop",
+    "git push -u origin legion/1-x:develop",
+    "git push origin HEAD:refs/heads/dev",
+    "git push origin legion/1-x release",
+    "git push --all origin",
+    "git push origin --delete develop",
 ])
 def test_check_command_denies(command):
     out = run_hook("check_command.py", bash(command))
@@ -66,6 +73,10 @@ def test_check_command_denies(command):
 
 @pytest.mark.parametrize("command", [
     "git push -u origin legion/1-add-thing",
+    "git push",
+    "git push origin HEAD",
+    "git push -u origin HEAD:legion/1-add-thing",
+    "git push --set-upstream origin legion/1-add-thing && gh pr create --base develop --fill",
     "npm test -- tests/foo.test.js > out.txt",
     "git commit -m 'fix main menu'",
     "rm -rf node_modules",

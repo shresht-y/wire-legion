@@ -42,6 +42,10 @@ legion onboard owner/repo --apply   # does the automatic steps
 It reads the repo through `gh` and drafts its `projects.toml` entry: the checks a loop must pass and the paths agents may
 not edit, from the root manifests (Rust, Python, Node and Go today; anything else takes `--check "<command>"`).
 Review the draft before `--apply`; after that, the entry in `projects.toml` is yours to edit, and re-running uses it.
+
+Legion branches start from the project's **base branch**, and their PRs go there. It is the default branch, unless the
+repo has a development branch (`develop`, `dev` or `development`, or `--base <branch>`): then that is the base, and
+the default branch is treated as the release branch, which the legion never targets. Releasing stays yours.
 Then it:
 - creates the labels in `labels.toml`;
 - opens a PR adding `.github/workflows/legion-guard.yml`, which fails a `legion/*` PR that touches protected paths

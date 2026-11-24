@@ -2,7 +2,8 @@
 
 [projects.my-app]
 repo = "your-github-user/my-app"       # GitHub slug (owner/name)
-default_branch = "main"
+default_branch = "main"                # the release branch when base_branch differs
+base_branch = "main"                   # where legion branches start and their PRs go (e.g. "develop")
 checks = ["npm test", "npm run typecheck"]
 protected_paths = ["tests/**", ".github/**"]
 vault_hub = "Projects/my-app.md"

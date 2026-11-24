@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -19,6 +20,9 @@ class TaskSpec:
     project: str
     goal: str
     issue: int | None = None
+    # Where the task's legion/<issue> branch starts and where its PR goes: projects.toml's base_branch
+    # (or default_branch). Never the release branch of a project that has a separate development branch.
+    base_branch: str = "main"
     acceptance: list[dict] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
     protected_paths: list[str] = field(default_factory=list)
@@ -56,6 +60,8 @@ class TaskSpec:
         errors: list[str] = []
         if self.loop not in LOOP_TYPES:
             errors.append(f"loop must be one of {', '.join(LOOP_TYPES)}, got {self.loop!r}")
+        if not re.fullmatch(r"[A-Za-z0-9._/-]+", self.base_branch or "") or self.base_branch.startswith("legion/"):
+            errors.append(f"base_branch must be a branch name outside legion/, got {self.base_branch!r}")
         for i, item in enumerate(self.acceptance):
             if not isinstance(item, dict) or not item.get("name"):
                 errors.append(f"acceptance[{i}] needs a name")

@@ -148,7 +148,7 @@ sudo tailscale up --hostname legion-laptop
 
 **Desktop: Tailscale on Windows** (`winget install Tailscale.Tailscale`, sign in, then `tailscale set --hostname legion-desktop`).
 - **Why Windows:** the desktop is also the dev machine, so Windows itself needs the tailnet, and [Tailscale says not to run it on Windows and inside WSL 2 together](https://tailscale.com/kb/1295/install-windows-wsl2).
-- **The distro's outbound traffic** (a worker calling the laptop) goes through Windows' Tailscale via WSL's NAT. **VERIFY** that `legion-laptop` resolves inside the distro (WSL DNS tunnelling).
+- **The distro's outbound traffic** (a worker calling the laptop) goes through Windows' Tailscale via WSL's NAT. Name lookups work too: WSL's DNS tunnelling passes MagicDNS names such as `legion-laptop` through (verified 2026-11-23).
 - **Inbound** (your phone on a trip): `tailscale serve --bg --tcp 2222 tcp://localhost:22` on Windows forwards the tailnet's port 2222 to WSL's localhost forwarding, and from there to the distro's sshd. In Termius, use port 2222. SSH works, mosh doesn't (UDP isn't forwarded).
 - The distro still has the Tailscale package (`tailscaled` disabled) as a fallback.
 

@@ -19,9 +19,8 @@ Code changes this phase made in the driver and backends:
 **Desktop host (backup): complete, 2026-11-23.** See [Desktop host](#desktop-host) below.
 
 Left before the Phase 2 pilot:
-- **Laptop: pin Claude Code.** Claude Code updates itself (the desktop went 2.1.330 → 2.1.331 at login), so the laptop has probably moved too.
-  Set `"env": {"DISABLE_AUTOUPDATER": "1"}` in `~/.claude/settings.json` and rerun `curl -fsSL https://claude.ai/install.sh | bash -s 2.1.330` (host-setup step 7). `legion doctor` then stops warning.
-- **Fine-grained GitHub token (laptop):** swap the broad OAuth login for one limited to the legion's repos (step 9 below). The desktop already uses one.
+- ~~Laptop: pin Claude Code.~~ **Done 2026-11-23** over SSH from the desktop: the laptop was still on 2.1.330; `DISABLE_AUTOUPDATER=1` added to its settings `env`, `legion doctor` OK.
+- ~~Fine-grained GitHub token (laptop).~~ **Done:** `gh auth status` on the laptop shows a `github_pat_…` token.
 - **First live `gh`/`git push` from an agent:** they go through the sandbox exclusion, but have no live run yet.
 - **Overnight idle check (optional):** with nothing touching WSL at all.
 
@@ -35,7 +34,7 @@ Windows 11 **Pro** (so the Hyper-V fallback is available here), 31 GB RAM, WSL 2
 | 3. Isolation | **PASS** | `/mnt/c` empty, `cmd.exe` not found, systemd `running`, `nproc` 16, 15 GiB total. |
 | 4. Keepalive | **Registered, disabled** | Same task as the laptop, registered without admin, then `Disable-ScheduledTask`. Enabled only before a trip (host-setup, *Before a trip*). Not tested on this host. |
 | 5. Packages, SSH | **PASS** | Same packages and versions as the laptop. sshd key-only on **port 22** (`sshd -T`). `authorized_keys` holds the phone key (`termius-phone`, SHA256:C2WZ07qS…). Git identity `Wire Legion` with the no-reply address. |
-| 6. Tailscale | **PASS** | **Inside the distro, like the laptop** (owner's decision; the Windows + mirrored plan was dropped). `tailscale status` shows `legion-desktop` with `legion-laptop` and the phone. **Owner to do:** disable key expiry for `legion-desktop`, and confirm Termius reaches it. |
+| 6. Tailscale | **PASS (redone)** | First set up inside the distro, then moved **to Windows** the same day for plan rev 8 (the desktop is the dev machine). The distro's `tailscaled` is logged out and disabled. Tailscale for Windows 1.104.7 via winget, signed in, `tailscale set --hostname legion-desktop`. From Windows: `ssh legion@legion-laptop` works with the `desktop-dev` key. Inside the distro: `getent hosts legion-laptop` resolves (WSL DNS tunnelling, search domain `taild38000.ts.net`) and TCP 22 to it connects. **Owner to do:** disable key expiry for `legion-desktop` (the laptop's is off). Trip-time inbound (`tailscale serve` 2222) not tested yet. |
 | 7. Agent tools | **PASS** | Claude Code logged in (claude.ai, Pro). It **updated itself to 2.1.331** at login, so `legion doctor` warned. Pinned back: `DISABLE_AUTOUPDATER=1` in the user settings `env`, then the installer with `2.1.330`. herdr 0.9.5, hcom 0.7.31, `denyInsteadOfPrompting` merged next to herdr's hook. |
 | 8. herdr service | **PASS** | Linger on, `herdr.service` active. |
 | 9. Install | **PASS** | Fine-grained token (`github_pat_…`) from the start. Both repos cloned with `gh`; `legion doctor` exit 0, no warnings after the pin. |
@@ -46,6 +45,9 @@ Windows 11 **Pro** (so the Hyper-V fallback is available here), 31 GB RAM, WSL 2
 - Inner double quotes in `wsl -- bash -c '…'` get mangled, so copy a script in and run `bash <file>`.
 - `\\wsl.localhost\legion\…` writes as the default user (`legion`), so it can't write to `/root`.
 - With the keepalive off, the distro stops seconds after the last `wsl.exe` command and `/tmp` is emptied at each start, so files copied to `/tmp` vanished before the next call. Stage files in `~/.setup` instead.
+- Piping text into `ssh` or `wsl` sends a **UTF-8 BOM plus CRLF** (seen as `357 273 277 … \r\n` with `od -c`), even though `$OutputEncoding` reports no BOM. Strip both on the other end: `sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r$//' | bash`. `tr -d "\r"` is a trap: 5.1 drops the double quotes, so bash runs `tr -d r` and deletes every letter r.
+
+**Deploy from the desktop (2026-11-23):** `.\scripts\deploy.ps1` → `[Shresht-PC] deployed main: a09ac43 -> ae282e2; resumed`, exit 0 (the laptop distro's hostname follows its Windows name).
 
 ## VERIFY items
 
@@ -55,7 +57,8 @@ Windows 11 **Pro** (so the Hyper-V fallback is available here), 31 GB RAM, WSL 2
 | `conhost --headless` keeps the keepalive window hidden | **PASS** | No process in the keepalive tree (`conhost` → `wsl.exe` → `wslhost`) owns a window. After the reboot the owner saw no window at logon either. |
 | Keepalive: still running after 30 min with no terminals | **PASS, with a caveat** | After 33 min `wsl -l -v` shows `legion` **Running**, and the keepalive's `sleep infinity` had been up 33:20, so the distro never restarted. Caveat: setup commands were still running in the distro for the first ~20 min, so only the last ~13 min were truly idle. Rerun once with nothing touching WSL (overnight is easiest). |
 | Keepalive: running after a reboot plus auto sign-in | **PASS** | Windows booted at 16:04:22 and signed in on its own. The keepalive task ran at 16:04:46 and `legion` was **Running** before anything else touched WSL. Inside: systemd `running`, `herdr.service` active from 16:04:59 with its `legion` workspace intact, sshd, Docker and Tailscale (`legion-laptop`) up, linger on. |
-| Desktop: SSH and mosh over mirrored networking + Tailscale on Windows | **Dropped** | The desktop uses Tailscale inside the distro, like the laptop (see Desktop host). |
+| Desktop: SSH and mosh over mirrored networking + Tailscale on Windows | **Dropped** | Mirrored networking was dropped (it would change Docker Desktop's networking too). The desktop now runs Tailscale on Windows with NAT networking; see Desktop host, step 6. |
+| Desktop distro resolves `legion-laptop` through Windows Tailscale | **PASS** | `getent hosts legion-laptop` → `100.113.76.113`; TCP 22 connects. |
 | `hcom claude … --json`: which field holds the agent name | **PASS** | The name is in **`names[0]`**: `{"action":"launch","batch_id":"…","errors":[],"failed":0,"launched":1,"log_files":[],"names":["hana"],"readiness":null,"requested":1,"tag":"p0","tool":"claude"}`. `launched` is a **count**, not a list. `hcom list` shows the agent as `p0-hana` (tag prefix); `hcom kill hana` accepted the bare name. The original `HcomBackend.start` didn't read `names` (fixed; see Backend changes). |
 | `hcom events --idle <name> --wait N`: exit code on idle and on timeout | **PASS** | Idle: exits **0** and prints the matching status event, e.g. `{"data":{"context":"","session":"…","status":"listening"},"id":11,"instance":"vela","ts":"…","type":"status"}`. Timeout: prints `{"timed_out":true}` and exits **1** (seen for a nonexistent name, and for an agent stuck at the trust prompt with `--wait 180`, `15` and `10`, each returning right at the limit). **It matches history; see below.** |
 | `hcom transcript <name> --detailed --json`: where token counts appear | **PASS** | A JSON **array of exchanges**, each `{action, edits, ended_on_error, errors, files, position, timestamp, tools, usage, user}`. Tokens are in `usage`: `{"input":4,"output":278,"cache_read":58694,"cache_write":23212,"reasoning":131}`. No key ends in `tokens`, so the original `sum_token_fields` returned 0 (fixed; see Backend changes). By default it covers only the **last 10 exchanges** (`--last N`, or a range such as `1-`, for all). With no transcript yet: exit 1, `No model transcript is registered for <name>`. It covers only the main conversation, so the backend now counts tokens from Claude Code's `cost-state` instead (see Backend changes). |

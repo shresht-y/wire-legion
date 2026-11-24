@@ -24,7 +24,9 @@ if ($local -and $local -ne $remote) {
 }
 
 $script = Get-Content -Raw (Join-Path $PSScriptRoot "deploy-remote.sh")
-$remoteCmd = "tr -d '\r' | bash -s -- $Ref $WaitMinutes"   # PowerShell 5.1 pipes CRLF; strip it
+# PowerShell 5.1 pipes to native commands with a UTF-8 BOM and CRLF line ends; strip both on the host.
+# Keep this string free of double quotes: 5.1 drops them when passing arguments to ssh/wsl.
+$remoteCmd = "sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r`$//' | bash -s -- $Ref $WaitMinutes"
 
 if ($DesktopDistro) {
     $script | wsl -d legion -- bash -c $remoteCmd

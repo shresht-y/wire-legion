@@ -2,7 +2,8 @@
 
 Your private Wire Legion state. Keep this repo private: it holds task specs, run records and reports.
 
-- `projects.toml`: the repos the legion may work on
+- `projects.toml`: the repos the legion may work on (`legion onboard <owner/repo>` adds one)
+- `labels.toml`: the labels `legion onboard` puts on every repo
 - `caps.toml`: overrides for the default caps
 - `machines/<hostname>.toml`: per-host paths and backend
 - `tasks/<project>-<issue>/`: spec, progress, iteration log and report for each task

@@ -1,0 +1,31 @@
+# Labels the legion uses on every project repo. `legion onboard <owner/repo>` creates or updates them;
+# edit here and re-run it to change them everywhere.
+# Lifecycle: spec-review -> ready -> in-progress -> review -> (merged by the owner) ; needs-human from any step.
+
+[labels."legion:spec-review"]
+color = "c5def5"
+description = "Legion: spec drafted, waiting for the owner to approve it"
+
+[labels."legion:ready"]
+color = "0e8a16"
+description = "Legion: approved; the foreman may start a loop on it"
+
+[labels."legion:in-progress"]
+color = "fbca04"
+description = "Legion: a loop is running on it"
+
+[labels."legion:review"]
+color = "1d76db"
+description = "Legion: PR open; verify loop and owner review"
+
+[labels."legion:needs-human"]
+color = "d93f0b"
+description = "Legion: stuck, blocked or failed verify; needs the owner"
+
+[labels."legion:pause-all"]
+color = "b60205"
+description = "Legion kill switch: on the control issue, pauses every loop"
+
+[labels."human-approved-guardrails"]
+color = "5319e7"
+description = "Owner reviewed this legion PR's changes to protected paths"

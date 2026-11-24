@@ -33,6 +33,27 @@ legion init-config ~/wire-legion-config
 Host setup (WSL2 on Windows, Tailscale, herdr, hcom): [docs/host-setup.md](docs/host-setup.md).
 Developing Wire Legion (write on the desktop, deploy to the laptop): [docs/development.md](docs/development.md).
 
+## Adding a project
+Any GitHub repo you have admin access to, in any language:
+```bash
+legion onboard owner/repo           # shows the plan; changes nothing
+legion onboard owner/repo --apply   # does the automatic steps
+```
+It reads the repo through `gh` and drafts its `projects.toml` entry: the checks a loop must pass and the paths agents may
+not edit, from the root manifests (Rust, Python, Node and Go today; anything else takes `--check "<command>"`).
+Review the draft before `--apply`; after that, the entry in `projects.toml` is yours to edit, and re-running uses it.
+Then it:
+- creates the labels in `labels.toml`;
+- opens a PR adding `.github/workflows/legion-guard.yml`, which fails a `legion/*` PR that touches protected paths
+  until you add the `human-approved-guardrails` label, and flags legion commits that reach the default branch
+  without a merged PR. GitHub Free has no branch protection or CODEOWNERS on private repos; this stands in for them;
+- turns on branch protection where GitHub offers it (public repos, or GitHub Pro);
+- puts the repo's legion issues on the shared "Wire Legion" Projects board (`gh auth refresh -s project` once);
+- lists what only you can do: give the legion's token access, install the review bot, add CI if there is none,
+  clone the repo on the main host.
+
+Re-running is safe; finished steps show as `ok`.
+
 ## Running one loop by hand
 ```bash
 mkdir -p ~/wire-legion-config/tasks/my-app-123
@@ -70,6 +91,7 @@ Graphs and history are planned separately (Grafana, `legion dashboard`); this vi
 | `src/wire_legion/breaker.py` | circuit breaker (no progress, same error, token budget) |
 | `src/wire_legion/backends/` | how an iteration's agent is started, awaited and stopped (hcom, herdr) |
 | `src/wire_legion/guardrails.py` | renders the per-task settings file |
+| `src/wire_legion/onboard.py` | `legion onboard`: drafts a project's entry, labels, guard workflow, board |
 | `loops/` | loop templates; each ends with a retro-managed `## Learned rules` section |
 | `supervisors/foreman.md` | the foreman's instructions |
 | `guardrails/` | base permission rules, hooks, default caps |

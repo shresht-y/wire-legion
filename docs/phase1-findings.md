@@ -1,0 +1,54 @@
+# Phase 1 findings: repo setup (2026-11-23)
+
+Phase 1 was planned as hand setup of the pilot repo. It became a command instead: the legion must work on any repo,
+so every per-repo step is now `legion onboard <owner/repo>` (see the README, *Adding a project*). The pilot repo is
+its first user, not a special case.
+
+## What GitHub allows on a free personal account
+| Feature | Private repo, GitHub Free | What onboard does |
+|---|---|---|
+| Branch protection, rulesets | **No** (`403 Upgrade to GitHub Pro or make this repository public`) | Turns it on where offered (public repos, Pro); otherwise relies on the guard workflow |
+| CODEOWNERS | **No** (Pro and up for private repos) | Not used; the guard's `protected-paths` job replaces it |
+| Actions | Yes (2,000 min/month) | The guard workflow |
+| Projects (v2) | Yes | One user-level board for every repo |
+
+So on a free private repo nothing on GitHub's side stops a push to the default branch by a token with write access.
+The layers that do:
+1. The agents' settings: deny rules and the `check_command` hook block `git push` to main/master, force-push and
+   `gh pr merge`; protected paths are denied per task.
+2. The guard workflow (`.github/workflows/legion-guard.yml`, managed by onboard):
+   - `protected-paths`: a PR from a `legion/*` branch fails if it changes a protected path, until the owner adds
+     the `human-approved-guardrails` label. It runs on `pull_request_target`, so the workflow comes from the base
+     branch and a PR can't edit the check it is judged by; it never checks out the PR's code.
+   - `direct-push`: commits by the agents' git identity (`Wire Legion`, set in host setup) that reach the default
+     branch without a merged PR fail the run and open a `legion:needs-human` issue. The owner's own pushes are
+     not flagged.
+3. Where protection is available, onboard sets: PRs required, no approvals needed (a solo owner can't approve their
+   own PR), the repo's current check runs required, no force-push or deletion, and **admins included**: the legion's
+   token acts as the owner's account, so an admin bypass would be the legion's bypass too.
+
+## Pilot repo results
+- Labels: the six `legion:*` labels created by hand first, then `human-approved-guardrails` via onboard's plan.
+  The list lives in the config repo's `labels.toml`.
+- Drafted entry: identical to the hand-written one (same checks; same protected paths, different order).
+- No CI workflow at all: listed as an owner step. Required before the pilot, since CI is one of the four review
+  signals.
+- `gh`'s token lacked the `project` scope: `gh auth refresh -s project` (owner, browser) before the board step.
+
+## Owner steps that `gh` can't do or check
+- Give the legion's fine-grained token access to each new repo (repository access is chosen per token).
+- Install the review bot (Gemini Code Assist) on the repo, unless it is installed for all repos.
+- Group the board's view by its `Stage` field (once).
+- Clone the repo on the main host under `~/legion/repos/<name>`.
+
+## Vault repo
+The knowledge vault is now a private git repo (`.obsidian/workspace*.json`, `graph.json` and caches ignored;
+`* text=auto eol=lf`). The `vault` loop works on a branch and opens PRs; the owner merges. How the owner's own
+edits on Windows get committed is still open (Obsidian Git plugin, a scheduled task, or by hand). Obsidian Sync is
+enabled as a core plugin; if it is in use, git and Sync must not both write the same files.
+
+## Still open
+- The board's `Stage` field is created, but moving cards as labels change is Phase 2's board adapter.
+- `direct-push` relies on the agents' commit identity; a commit made with another name is not flagged.
+- Decisions reaching the owner (decision parking in the driver, the foreman's decision rules, a decision log):
+  Phase 2, with the Telegram channel.

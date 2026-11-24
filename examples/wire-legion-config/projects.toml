@@ -1,4 +1,4 @@
-# Projects the legion may work on. Add one table per repo, then create its labels (Phase 2: `legion setup-labels`).
+# Projects the legion may work on. `legion onboard <owner/repo>` drafts an entry; review it, then re-run with --apply.
 
 [projects.my-app]
 repo = "your-github-user/my-app"       # GitHub slug (owner/name)

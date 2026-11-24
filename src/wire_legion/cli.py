@@ -26,7 +26,7 @@ TOOLS = {
 PLANNED = {
     "bootstrap": "Phase 2: install and check herdr, hcom, Claude Code, git and gh on a new host",
     "dashboard": "Phase 3: static analytics report from runs/ and GitHub",
-    "metrics": "Phase 3: weekly metrics into reports/metrics.md",
+    "metrics": "Phase 3: run records into metrics.sqlite for the Grafana self-improvement dashboards",
 }
 
 
@@ -202,6 +202,30 @@ def cmd_init_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_onboard(args: argparse.Namespace) -> int:
+    from wire_legion import onboard
+
+    cfg = config_dir(args.config)
+    if not cfg.is_dir():
+        print(f"config not found at {cfg}; run `legion init-config` or pass --config")
+        return 1
+    gh = onboard.Gh()
+    try:
+        plan = onboard.build_plan(gh, cfg, args.repo, checks_override=args.check)
+        print(onboard.render_plan(plan, args.repo, applying=args.apply))
+        if not args.apply:
+            return 2 if plan.blocked else 0
+        if plan.blocked:
+            return 2
+        print("\nApplying:")
+        for line in onboard.apply_plan(plan):
+            print(f"  done  {line}")
+    except onboard.OnboardError as exc:
+        print(f"onboard failed: {exc}")
+        return 1
+    return 0
+
+
 def cmd_planned(args: argparse.Namespace) -> int:
     print(f"`legion {args.command}` is not built yet ({PLANNED[args.command]}).")
     return 2
@@ -239,6 +263,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("init-config", help="create a private wire-legion-config folder from the example")
     p.add_argument("path")
     p.set_defaults(func=cmd_init_config)
+
+    p = sub.add_parser("onboard", help="set up a GitHub repo for the legion: labels, guard workflow, board")
+    p.add_argument("repo", help="owner/name")
+    p.add_argument("--check", action="append", metavar="COMMAND",
+                   help="a check command for a new project's entry (repeatable); replaces the detected ones")
+    p.add_argument("--apply", action="store_true", help="make the changes (without it, only show the plan)")
+    p.set_defaults(func=cmd_onboard)
 
     for name, text in PLANNED.items():
         sub.add_parser(name, help=f"(planned) {text}").set_defaults(func=cmd_planned)

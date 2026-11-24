@@ -27,7 +27,7 @@ def test_abs_rule_path():
 
 def test_render_settings_adds_task_rules():
     s = render_settings(make_spec(), Path("/home/legion/wt"), Path("/home/legion/cfg/tasks/1/settings.json"),
-                        linux_sandbox=True, python="python3")
+                        linux_sandbox=True, python="python3", platform="linux")
     deny, allow = s["permissions"]["deny"], s["permissions"]["allow"]
     assert "Edit(//home/legion/wt/tests/**)" in deny
     assert "Edit(//home/legion/wt/.legion/spec.json)" in deny
@@ -36,7 +36,23 @@ def test_render_settings_adds_task_rules():
     assert "Bash(npm test*)" in allow
     assert s["permissions"]["defaultMode"] == "acceptEdits"
     assert s["sandbox"]["enabled"] is True
-    assert {h["matcher"] for h in s["hooks"]["PreToolUse"]} == {"Bash", "*"}
+    assert {h["matcher"] for h in s["hooks"]["PreToolUse"]} == {"Bash|PowerShell", "*"}
+    assert "PowerShell" not in deny  # only denied on Windows
+
+
+def test_windows_settings_deny_the_powershell_tool_and_have_no_sandbox():
+    s = render_settings(make_spec(), Path(r"C:\Users\legion\legion\worktrees\demo\1"),
+                        Path(r"C:\Users\legion\wire-legion-config\tasks\1\settings.json"), python="python",
+                        platform="windows")
+    assert "PowerShell" in s["permissions"]["deny"]
+    assert "sandbox" not in s
+    assert "Edit(//c/Users/legion/legion/worktrees/demo/1/tests/**)" in s["permissions"]["deny"]
+
+
+def test_check_command_also_checks_the_powershell_tool():
+    payload = {"tool_name": "PowerShell", "tool_input": {"command": "git push origin develop"}, "cwd": "."}
+    out = run_hook("check_command.py", payload)
+    assert out and out["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def run_hook(script, payload, *args):

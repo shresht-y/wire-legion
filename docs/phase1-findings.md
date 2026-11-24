@@ -39,6 +39,23 @@ The layers that do:
   throwaway `legion/*` PR adding a file under `tests/` failed `protected-paths`, naming the file; with
   `human-approved-guardrails` added the job was skipped, which GitHub counts as passing. The PR was closed unmerged.
   `direct-push`'s alarm path (a "Wire Legion" commit on main) was not exercised, to keep the pilot's main clean.
+- Base branch (2026-11-24): the pilot releases from `main` and develops on `develop`, so legion work targets
+  `develop` (`base_branch`). The guard PR went to `develop`; its merge ran `direct-push` and CI, both green. CI
+  (`ci.yml`, Windows runner) is on `develop`; its first run passed.
+- Greptile reviewed both test PRs within a few minutes; the legion's token can read its comments.
+
+## Can the main host run the pilot's checks? (2026-11-24)
+The legion runs checks inside the Linux `legion` distro; the pilot targets Windows only. Tried on the laptop with
+`develop` (Rust workspace only; the Tauri app isn't on `develop` yet), rustup installed per user (no sudo needed),
+toolchain 1.94.1 from `rust-toolchain.toml`:
+- `cargo fmt --all -- --check`: passes.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`: fails. A field only read on Windows is dead
+  code on Linux (the platform crate), and the VST3 bindings' enum constants are `u32` on Linux but `i32` on
+  Windows (the plugin crate, 2 type errors), so that crate doesn't compile on Linux at all.
+- `cargo test --workspace --locked --no-fail-fast`, without the plugin crate: 601 pass, 37 fail. The failures are
+  Windows behaviour the tests rely on: the agent's named events and pipes, file-watcher event order, the home
+  folder from `LOCALAPPDATA`, the DAW's open-file check.
+So on this host the driver can't use the pilot's full checks as backpressure. Choice pending (owner).
 
 ## Owner steps that `gh` can't do or check
 - Give the legion's fine-grained token access to each new repo (repository access is chosen per token).

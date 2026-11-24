@@ -228,9 +228,9 @@ A `legion.service` (board watcher and resume on boot) is added in Phase 2.
 
 ```bash
 mkdir -p ~/legion
-git clone https://github.com/shresht-y/wire-legion ~/legion/wire-legion
+git clone https://github.com/<you>/wire-legion ~/legion/wire-legion
 uv tool install --editable ~/legion/wire-legion
-git clone https://github.com/shresht-y/wire-legion-config ~/wire-legion-config
+git clone https://github.com/<you>/wire-legion-config ~/wire-legion-config
 echo 'export LEGION_CONFIG=~/wire-legion-config' >> ~/.bashrc
 echo 'export HERDR_SESSION=legion' >> ~/.bashrc     # herdr/hcom commands typed here reach the service's session
 . ~/.bashrc

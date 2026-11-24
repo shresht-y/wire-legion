@@ -3,6 +3,7 @@
   "project": "my-app",
   "issue": 123,
   "base_branch": "main",
+  "platform": "linux",
   "goal": "Describe the change in two or three sentences: what should be true when this is done.",
   "acceptance": [
     {"name": "first observable behaviour", "passes": false},

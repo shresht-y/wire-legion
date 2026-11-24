@@ -102,7 +102,7 @@ def main() -> None:
         payload = json.load(sys.stdin)
     except ValueError:
         return
-    if payload.get("tool_name") != "Bash":
+    if payload.get("tool_name") not in ("Bash", "PowerShell"):
         return
     command = str(payload.get("tool_input", {}).get("command", ""))
     for pattern, reason in RULES:

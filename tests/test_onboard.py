@@ -382,3 +382,14 @@ def test_protection_covers_base_and_release_where_offered(cfg):
     gh = FakeGh(protection=404, extra_branches=["develop"])
     apply_plan(build_plan(Gh(gh), cfg, SLUG))
     assert set(gh.protected) == {"develop", "main"}
+
+
+def test_platform_goes_into_a_new_entry(cfg):
+    plan = build_plan(Gh(FakeGh()), cfg, SLUG, platform_override="windows")
+    assert plan.entry["platform"] == "windows"
+    out = render_plan(plan, SLUG)
+    assert "runs on a windows worker" in out or "run on a windows worker" in out
+    assert "on each windows worker: gh repo clone" in out
+    assert build_plan(Gh(FakeGh()), cfg, SLUG).entry["platform"] == "linux"
+    with pytest.raises(OnboardError, match="--platform"):
+        build_plan(Gh(FakeGh()), cfg, SLUG, platform_override="beos")

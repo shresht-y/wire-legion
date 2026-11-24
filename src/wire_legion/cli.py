@@ -14,6 +14,7 @@ from pathlib import Path
 from wire_legion import __version__
 from wire_legion.backends.hcom import claude_version_warning
 from wire_legion.paths import config_dir, data_dir, guardrails_dir
+from wire_legion.platforms import default_terminal, host_platform, wrong_host
 from wire_legion.spec import SpecError, TaskSpec
 
 TOOLS = {
@@ -23,6 +24,34 @@ TOOLS = {
     "git": ["git", "--version"],
     "gh": ["gh", "--version"],
 }
+# On a Windows worker: zellij instead of herdr, and Git Bash, which Claude Code's Bash tool runs commands in.
+WINDOWS_TOOLS = {
+    "claude": ["claude", "--version"],
+    "hcom": ["hcom", "--version"],
+    "zellij": ["zellij", "--version"],
+    "git": ["git", "--version"],
+    "gh": ["gh", "--version"],
+}
+
+
+def git_bash(environ=os.environ, which=shutil.which) -> Path | None:
+    """Git for Windows' bash.exe, which Claude Code's Bash tool runs commands in. Not `bash` on PATH: on Windows
+    that is usually System32\\bash.exe, the WSL launcher."""
+    configured = environ.get("CLAUDE_CODE_GIT_BASH_PATH")
+    if configured:
+        return Path(configured) if Path(configured).exists() else None
+    git = which("git")
+    if not git:
+        return None
+    for root in Path(git).resolve().parents[:3]:  # …\Git\cmd\git.exe or …\Git\bin\git.exe
+        candidate = root / "bin" / "bash.exe"
+        if candidate.exists():
+            return candidate
+    return None
+
+
+def host_tools(platform: str | None = None) -> dict[str, list[str]]:
+    return WINDOWS_TOOLS if (platform or host_platform()) == "windows" else TOOLS
 PLANNED = {
     "bootstrap": "Phase 2: install and check herdr, hcom, Claude Code, git and gh on a new host",
     "dashboard": "Phase 3: static analytics report from runs/ and GitHub",
@@ -67,17 +96,36 @@ def _user_claude_settings() -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def terminal_problem(hcom_terminals: str, want: str) -> str | None:
+    """From `hcom config terminal`: why hcom can't launch agents into `want` on this host, if it can't."""
+    line = next((ln.strip() for ln in hcom_terminals.splitlines() if ln.strip().split(" ")[0] == want), None)
+    if line is None:
+        return f"hcom has no {want!r} terminal preset"
+    if "unavailable" in line:
+        return f"hcom's {want} preset is unavailable on this platform"
+    return None
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     ok = True
     print(f"wire-legion {__version__}  (data: {data_dir()})")
-    print(f"python {sys.version.split()[0]}  platform {sys.platform}")
-    for name, cmd in TOOLS.items():
+    platform = host_platform()
+    print(f"python {sys.version.split()[0]}  platform {sys.platform} ({platform} worker)")
+    for name, cmd in host_tools(platform).items():
         if not shutil.which(cmd[0]):
             print(f"  MISSING  {name}")
             ok = False
             continue
         out = subprocess.run(cmd, capture_output=True, text=True)
         print(f"  ok       {name}: {(out.stdout or out.stderr).strip().splitlines()[0] if (out.stdout or out.stderr) else '?'}")
+    if platform == "windows":
+        bash = git_bash()
+        if bash:
+            print(f"  ok       git bash: {bash}")
+        else:
+            print("  MISSING  git bash (Git for Windows; or set CLAUDE_CODE_GIT_BASH_PATH): Claude Code's Bash tool "
+                  "needs it, and the legion's hooks only check Bash commands")
+            ok = False
     if shutil.which("claude"):
         version = subprocess.run(TOOLS["claude"], capture_output=True, text=True).stdout
         warning = claude_version_warning(version)
@@ -95,13 +143,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         print("  note: keep usage credits (extra usage) off in your claude.ai settings; the legion waits for limit resets")
     if shutil.which("hcom"):
         out = subprocess.run(["hcom", "config", "terminal"], capture_output=True, text=True).stdout
+        problem = terminal_problem(out, default_terminal(platform))
         current = out.strip().splitlines()[0] if out.strip() else "?"
-        herdr_line = next((line.strip() for line in out.splitlines() if line.strip().startswith("herdr")), "")
-        print(f"  hcom {current} (want: herdr)")
-        if "unavailable" in herdr_line:
-            print("  WARNING  hcom's herdr preset is unavailable on this platform; run the legion on Linux")
+        print(f"  hcom {current} (loops launch with --terminal {default_terminal(platform)})")
+        if problem:
+            print(f"  WARNING  {problem}")
             ok = False
-    if not sys.platform.startswith("linux"):
+    if platform == "windows":
+        print("  note: no OS sandbox on native Windows. Agents here rely on the separate `legion` account, the permission "
+              "rules and the hooks (docs/windows-worker.md)")
+    elif platform != "linux":
         print("  note: the Claude Code OS sandbox only runs on Linux/WSL2; this host relies on permission rules alone")
     cfg = config_dir(args.config)
     print(f"config: {cfg} ({'found' if cfg.is_dir() else 'not found; run `legion init-config`'})")
@@ -118,6 +169,11 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def backend_options(backend: str, terminal: str | None) -> dict:
+    """hcom launches agents into this host's terminal: herdr on Linux, zellij on Windows (no herdr build)."""
+    return {"terminal": terminal or default_terminal()} if backend == "hcom" else {}
+
+
 def cmd_spawn(args: argparse.Namespace) -> int:
     from wire_legion.backends import get_backend
     from wire_legion.breaker import BreakerConfig
@@ -130,6 +186,10 @@ def cmd_spawn(args: argparse.Namespace) -> int:
         spec = TaskSpec.load(task_dir / "spec.json")
     except (SpecError, OSError) as exc:
         print(f"cannot start: {exc}")
+        return 1
+    reason = wrong_host(spec.platform)
+    if reason:
+        print(f"cannot start: {reason}")
         return 1
     worktree = Path(args.worktree).resolve()
     if not (worktree / ".git").exists():
@@ -144,7 +204,7 @@ def cmd_spawn(args: argparse.Namespace) -> int:
         spec=spec,
         task_dir=task_dir,
         worktree=worktree,
-        backend=get_backend(args.backend),
+        backend=get_backend(args.backend, **backend_options(args.backend, args.terminal)),
         breaker_config=BreakerConfig(
             no_progress_threshold=breaker.get("no_progress_threshold", 3),
             same_error_threshold=breaker.get("same_error_threshold", 5),
@@ -211,7 +271,8 @@ def cmd_onboard(args: argparse.Namespace) -> int:
         return 1
     gh = onboard.Gh()
     try:
-        plan = onboard.build_plan(gh, cfg, args.repo, checks_override=args.check, base_override=args.base)
+        plan = onboard.build_plan(gh, cfg, args.repo, checks_override=args.check, base_override=args.base,
+                                  platform_override=args.platform)
         print(onboard.render_plan(plan, args.repo, applying=args.apply))
         if not args.apply:
             return 2 if plan.blocked else 0
@@ -247,6 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("task_dir")
     p.add_argument("--worktree", required=True, help="git worktree the agent works in")
     p.add_argument("--backend", default="hcom", choices=["hcom", "herdr"])
+    p.add_argument("--terminal", help="hcom terminal preset (default: herdr on Linux, zellij on Windows)")
     p.set_defaults(func=cmd_spawn)
 
     p = sub.add_parser("pause", help="stop loops at their next iteration boundary")
@@ -271,6 +333,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--base", metavar="BRANCH",
                    help="a new project's base branch, where legion PRs go (default: develop, dev or development "
                         "if the repo has one, else its default branch)")
+    p.add_argument("--platform", choices=["linux", "windows", "macos"],
+                   help="a new project's platform: the OS its code builds, tests and runs on (default: linux)")
     p.add_argument("--apply", action="store_true", help="make the changes (without it, only show the plan)")
     p.set_defaults(func=cmd_onboard)
 

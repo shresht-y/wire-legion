@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Callable
 
 from wire_legion.paths import data_dir
+from wire_legion.platforms import PLATFORMS
 
 GUARD_PATH = ".github/workflows/legion-guard.yml"
 GUARD_BRANCH_PREFIX = "onboard/"  # not legion/: the guard's own path check skips it
@@ -244,9 +245,11 @@ def project_key(slug: str) -> str:
     return slug.split("/", 1)[1]
 
 
-def draft_entry(facts: RepoFacts, detected: Detected, checks_override: list[str] | None = None) -> dict:
+def draft_entry(facts: RepoFacts, detected: Detected, checks_override: list[str] | None = None,
+                platform: str = "linux") -> dict:
     name = project_key(facts.slug)
-    return {"repo": facts.slug, "default_branch": facts.default_branch, "base_branch": facts.base_branch,
+    return {"repo": facts.slug, "platform": platform,
+            "default_branch": facts.default_branch, "base_branch": facts.base_branch,
             "checks": list(checks_override) if checks_override else detected.checks,
             "protected_paths": detected.protected_paths, "vault_hub": f"Projects/{name}.md"}
 
@@ -492,9 +495,12 @@ class Plan:
 
 
 def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None = None,
-               board_title: str = BOARD_TITLE, base_override: str | None = None) -> Plan:
+               board_title: str = BOARD_TITLE, base_override: str | None = None,
+               platform_override: str | None = None) -> Plan:
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", slug):
         raise OnboardError(f"expected owner/repo, got {slug!r}")
+    if platform_override and platform_override not in PLATFORMS:
+        raise OnboardError(f"--platform must be one of {', '.join(PLATFORMS)}, got {platform_override!r}")
     existing = find_project(load_projects(cfg), slug)
     if existing:  # the entry wins: its base_branch, or its default_branch for entries written before base_branch
         facts = gather(gh, slug, existing[1].get("base_branch") or existing[1].get("default_branch"))
@@ -506,8 +512,9 @@ def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None =
         entry_text = render_entry(name, entry)
     else:
         name = project_key(slug)
-        entry = draft_entry(facts, detected, checks_override)
+        entry = draft_entry(facts, detected, checks_override, platform_override or "linux")
         entry_text = render_entry(name, entry, detected)
+    platform = entry.get("platform", "linux")
     branch = facts.base_branch
     release = entry.get("default_branch") or facts.default_branch
     protected = list(entry.get("protected_paths", []))
@@ -519,6 +526,8 @@ def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None =
         blocked = f"you need admin access to {slug} to set up labels and protection"
 
     # 1. projects.toml
+    steps.append(Step("info", f"its loops run on a {platform} worker, where its code can be built, tested and run"
+                              + ("" if "platform" in entry else " (no platform in the entry: linux)")))
     if branch != release:
         steps.append(Step("info", f"legion branches start from {branch} and their PRs go to {branch}; "
                                   f"{release} is the release branch, which the legion never targets"))
@@ -660,7 +669,7 @@ def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None =
                     "(GitHub > Settings > Developer settings > Fine-grained tokens)"),
         Step("you", f"add {slug} to the PR review bot (Greptile: app.greptile.com > Repositories), "
                     "unless it already covers all repos"),
-        Step("you", f"on the main host: gh repo clone {slug} ~/legion/repos/{name}"),
+        Step("you", f"on each {platform} worker: gh repo clone {slug} ~/legion/repos/{name}"),
     ]
     return Plan(name=name, entry=entry, entry_text=entry_text, new_entry=not existing, steps=steps, blocked=blocked)
 

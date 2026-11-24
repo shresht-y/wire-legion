@@ -7,6 +7,8 @@ import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from wire_legion.platforms import PLATFORMS
+
 LOOP_TYPES = ("build", "test", "verify", "plan", "research", "vault", "retro")
 
 
@@ -23,6 +25,8 @@ class TaskSpec:
     # Where the task's legion/<issue> branch starts and where its PR goes: projects.toml's base_branch
     # (or default_branch). Never the release branch of a project that has a separate development branch.
     base_branch: str = "main"
+    # The OS the project's code builds, tests and runs on; only a worker on that platform runs the task.
+    platform: str = "linux"
     acceptance: list[dict] = field(default_factory=list)
     checks: list[str] = field(default_factory=list)
     protected_paths: list[str] = field(default_factory=list)
@@ -62,6 +66,8 @@ class TaskSpec:
             errors.append(f"loop must be one of {', '.join(LOOP_TYPES)}, got {self.loop!r}")
         if not re.fullmatch(r"[A-Za-z0-9._/-]+", self.base_branch or "") or self.base_branch.startswith("legion/"):
             errors.append(f"base_branch must be a branch name outside legion/, got {self.base_branch!r}")
+        if self.platform not in PLATFORMS:
+            errors.append(f"platform must be one of {', '.join(PLATFORMS)}, got {self.platform!r}")
         for i, item in enumerate(self.acceptance):
             if not isinstance(item, dict) or not item.get("name"):
                 errors.append(f"acceptance[{i}] needs a name")

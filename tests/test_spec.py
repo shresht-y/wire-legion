@@ -57,3 +57,11 @@ def test_base_branch_defaults_to_main_and_must_not_be_a_legion_branch():
     for bad in ("legion/1-x", "", "dev branch"):
         with pytest.raises(SpecError, match="base_branch"):
             TaskSpec.from_dict({"loop": "research", "project": "p", "goal": "g", "base_branch": bad})
+
+
+def test_platform_defaults_to_linux_and_is_checked():
+    assert TaskSpec.from_dict({"loop": "research", "project": "p", "goal": "g"}).platform == "linux"
+    assert TaskSpec.from_dict({"loop": "research", "project": "p", "goal": "g", "platform": "windows"}).platform \
+        == "windows"
+    with pytest.raises(SpecError, match="platform"):
+        TaskSpec.from_dict({"loop": "research", "project": "p", "goal": "g", "platform": "beos"})

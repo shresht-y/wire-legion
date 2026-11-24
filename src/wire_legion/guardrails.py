@@ -15,6 +15,7 @@ import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from wire_legion.paths import guardrails_dir
+from wire_legion.platforms import host_platform
 from wire_legion.spec import TaskSpec
 
 CONTROL_DIR = ".legion"  # inside the worktree; excluded from git
@@ -44,10 +45,18 @@ def render_settings(
     python: str | None = None,
     tool_cap: int = 150,
     extra_write: list[Path] | None = None,
+    platform: str | None = None,
 ) -> dict:
     base = json.loads((guardrails_dir() / "legion-settings.base.json").read_text(encoding="utf-8"))
     perms = base["permissions"]
     wt = abs_rule_path(worktree)
+    platform = platform or host_platform()
+
+    if platform == "windows":
+        # Claude Code on Windows also has a PowerShell tool. The deny rules and the command hook are written for
+        # the Bash tool (Git Bash), so the PowerShell tool is off and every command goes through Bash and its hook.
+        # PowerShell scripts still run as `powershell -File …` from Bash, where the hook sees them.
+        perms["deny"].append("PowerShell")
 
     for pattern in spec.protected_paths:
         perms["deny"].append(f"Edit({wt}/{pattern.lstrip('/')})")
@@ -64,7 +73,7 @@ def render_settings(
     base["hooks"] = {
         "PreToolUse": [
             {
-                "matcher": "Bash",
+                "matcher": "Bash|PowerShell",  # PowerShell is denied on Windows; checked too in case it's allowed
                 "hooks": [{"type": "command", "command": f'"{py}" "{hooks / "check_command.py"}"'}],
             },
             {
@@ -77,7 +86,7 @@ def render_settings(
     base["statusLine"] = {"type": "command", "command": f'"{py}" "{hooks / "rate_limits.py"}"'}
 
     if linux_sandbox is None:
-        linux_sandbox = sys.platform.startswith("linux")
+        linux_sandbox = platform == "linux"
     if linux_sandbox:
         base["sandbox"] = {
             "enabled": True,

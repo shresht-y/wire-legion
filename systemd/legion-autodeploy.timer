@@ -1,0 +1,11 @@
+[Unit]
+Description=Wire Legion: check for new code every 3 hours
+
+[Timer]
+OnCalendar=00/3:00
+# Run once on wake if a check was missed while the host was off.
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

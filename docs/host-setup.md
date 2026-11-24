@@ -117,12 +117,31 @@ sudo apt install -y git curl build-essential jq bubblewrap socat mosh openssh-se
 sudo usermod -aG docker legion          # log out and back in afterwards
 curl -LsSf https://astral.sh/uv/install.sh | sh
 # GitHub CLI: https://github.com/cli/cli/blob/trunk/docs/install_linux.md
-gh auth login        # fine-grained token: contents, issues, pull requests on the repos the legion works on; nothing else
+gh auth login        # a fine-grained token; see "The legion's GitHub token" below
 gh auth setup-git    # git uses that token for GitHub
 # the agents' commit identity: your GitHub no-reply address links commits to your account without exposing your email
 git config --global user.name "Wire Legion"
 git config --global user.email "$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
 ```
+### The legion's GitHub token
+Create a fine-grained token (GitHub → Settings → Developer settings → Fine-grained tokens):
+- **Repository access:** only select repositories: your config repo, wire-legion (the retro loop's PRs) and each
+  repo you onboard. Add each new repo here when you onboard it.
+- **Repository permissions:**
+  - Contents: read and write (clone, push `legion/*` branches);
+  - Issues: read and write (read tasks, comment, set `legion:*` labels);
+  - Pull requests: read and write (open PRs, read reviews);
+  - Actions and Commit statuses: read (CI results for review). Fine-grained tokens can't read check runs, so
+    `gh pr checks` fails with "Resource not accessible by personal access token". Read CI through Actions instead:
+    `gh run list --commit <sha>` and `gh run view <id> --json jobs`;
+  - Metadata: read (added automatically).
+- **Nothing else.** Leave Workflows off in particular: GitHub then refuses any push that changes
+  `.github/workflows/`, which is the one server-side block a free private repo gets. Administration, Secrets and the
+  rest stay off too.
+
+Fine-grained tokens can't reach Projects owned by a user account, so this token can't update the board. The board
+adapter needs its own credential; see `docs/phase1-findings.md`.
+
 `bubblewrap` and `socat` are what Claude Code's sandbox needs. Use Docker Engine inside the distro, not Docker Desktop:
 Docker Desktop shares its engine with every distro.
 

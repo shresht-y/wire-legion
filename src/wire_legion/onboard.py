@@ -619,7 +619,8 @@ def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None =
     steps += [
         Step("you", f"give the legion's fine-grained token access to {slug} "
                     "(GitHub > Settings > Developer settings > Fine-grained tokens)"),
-        Step("you", f"install Gemini Code Assist on {slug} if it isn't on all repos (github.com/apps/gemini-code-assist)"),
+        Step("you", f"add {slug} to the PR review bot (Greptile: app.greptile.com > Repositories), "
+                    "unless it already covers all repos"),
         Step("you", f"on the main host: gh repo clone {slug} ~/legion/repos/{name}"),
     ]
     return Plan(name=name, entry=entry, entry_text=entry_text, new_entry=not existing, steps=steps, blocked=blocked)

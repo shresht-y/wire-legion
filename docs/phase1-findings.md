@@ -42,7 +42,9 @@ The layers that do:
 
 ## Owner steps that `gh` can't do or check
 - Give the legion's fine-grained token access to each new repo (repository access is chosen per token).
-- Install the review bot (Gemini Code Assist) on the repo, unless it is installed for all repos.
+- Add the repo to the PR review bot, unless it covers all repos. Gemini Code Assist on GitHub turned out to be
+  enterprise-only, so the bot is Greptile (free Starter tier) on trial; it can be swapped if its reviews aren't
+  useful.
 - Group the board's view by its `Stage` field (once).
 - Clone the repo on the main host under `~/legion/repos/<name>`.
 
@@ -54,6 +56,10 @@ enabled as a core plugin; if it is in use, git and Sync must not both write the 
 
 ## Still open
 - The board's `Stage` field is created, but moving cards as labels change is Phase 2's board adapter.
+- Fine-grained tokens can't access Projects owned by a user account (a gap GitHub documents), so the agents' token
+  can't move cards. Options for the board adapter: a classic token with only the `project` scope, held by the
+  driver and never given to agents (whether that is enough to add private-repo issues needs checking, or it also
+  needs `repo`); or an organisation-owned board, which fine-grained tokens can reach. Decide in Phase 2.
 - `direct-push` relies on the agents' commit identity; a commit made with another name is not flagged.
 - Decisions reaching the owner (decision parking in the driver, the foreman's decision rules, a decision log):
   Phase 2, with the Telegram channel.

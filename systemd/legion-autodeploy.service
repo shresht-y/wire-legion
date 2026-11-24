@@ -1,0 +1,10 @@
+[Unit]
+Description=Wire Legion: deploy origin/main if it has moved
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash %h/legion/wire-legion/scripts/autodeploy.sh
+# Waiting for loops can take up to 45 min.
+TimeoutStartSec=1h

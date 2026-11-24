@@ -1,10 +1,14 @@
 #!/bin/bash
 # Runs on a legion host (fed over stdin by scripts/deploy.ps1). Keep this file ASCII: Windows PowerShell 5.1 pipes ASCII.
-# Usage: bash -s -- <ref> <wait-minutes>
+# Also run by scripts/autodeploy.sh on the host's schedule.
+# Usage: bash -s -- <ref> <wait-minutes> [unattended]
+#   unattended: if loops are still running after the wait, resume (when it wasn't paused before) instead of
+#   leaving the legion paused for the owner; the next scheduled run tries again.
 set -euo pipefail
 export PATH="$HOME/.local/bin:$PATH" LEGION_CONFIG="$HOME/wire-legion-config" HERDR_SESSION=legion
 REF="${1:-main}"
 WAIT_MIN="${2:-45}"
+MODE="${3:-}"
 repo="$HOME/legion/wire-legion"
 host="$(hostname)"
 
@@ -25,7 +29,12 @@ waited=0
 n="$(active)"
 while [ "$n" -gt 0 ]; do
   if [ "$waited" -ge "$WAIT_MIN" ]; then
-    echo "[$host] $n loop(s) still running after $WAIT_MIN min. Left paused, not deployed." >&2
+    if [ "$MODE" = "unattended" ] && [ "$was_paused" = "false" ]; then
+      legion resume >/dev/null
+      echo "[$host] $n loop(s) still running after $WAIT_MIN min. Resumed, not deployed; will retry." >&2
+    else
+      echo "[$host] $n loop(s) still running after $WAIT_MIN min. Left paused, not deployed." >&2
+    fi
     exit 3
   fi
   echo "[$host] waiting for $n loop(s) to reach an iteration boundary..."

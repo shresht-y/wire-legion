@@ -217,7 +217,7 @@ def cmd_onboard(args: argparse.Namespace) -> int:
             return 2 if plan.blocked else 0
         if plan.blocked:
             return 2
-        print("\nApplying:")
+        print("Applying:")
         for line in onboard.apply_plan(plan):
             print(f"  done  {line}")
     except onboard.OnboardError as exc:

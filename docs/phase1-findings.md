@@ -34,6 +34,11 @@ The layers that do:
 - No CI workflow at all: listed as an owner step. Required before the pilot, since CI is one of the four review
   signals.
 - `gh`'s token lacked the `project` scope: `gh auth refresh -s project` (owner, browser) before the board step.
+  Then onboard created the user-level "Wire Legion" board with its `Stage` field; a re-run shows every step `ok`.
+- Guard, tested live: merging the guard PR ran `direct-push`, which passed (the owner's merge isn't flagged). A
+  throwaway `legion/*` PR adding a file under `tests/` failed `protected-paths`, naming the file; with
+  `human-approved-guardrails` added the job was skipped, which GitHub counts as passing. The PR was closed unmerged.
+  `direct-push`'s alarm path (a "Wire Legion" commit on main) was not exercised, to keep the pilot's main clean.
 
 ## Owner steps that `gh` can't do or check
 - Give the legion's fine-grained token access to each new repo (repository access is chosen per token).

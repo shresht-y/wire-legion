@@ -81,10 +81,29 @@ def bash(command, cwd="."):
     "git push origin legion/1-x release",
     "git push --all origin",
     "git push origin --delete develop",
+    "git -C ../other push origin develop",
+    "git push -uf origin legion/1-x",
+    "git push origin +legion/1-x",
+    "echo $(git push origin develop)",
+    "bash -c 'git push origin main'",
 ])
 def test_check_command_denies(command):
     out = run_hook("check_command.py", bash(command))
     assert out and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+# The sandbox gives network only to a `git push` that is the whole command, so a chained push would fail inside it
+# (seen on a real vault run: `git commit … && git push …` was refused github.com:443). The hook says so up front.
+@pytest.mark.parametrize("command", [
+    "git commit -m 'vault: +2' && git push -u origin legion/1-x",
+    "git push -u origin legion/1-x | tail -3",
+    "git push --set-upstream origin legion/1-add-thing && gh pr create --base develop --fill",
+    "git add -A; git push origin legion/1-x",
+    "timeout 60 git push origin legion/1-x",
+])
+def test_check_command_wants_git_push_on_its_own(command):
+    out = run_hook("check_command.py", bash(command))
+    assert out and "command of its own" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 @pytest.mark.parametrize("command", [
@@ -92,7 +111,10 @@ def test_check_command_denies(command):
     "git push",
     "git push origin HEAD",
     "git push -u origin HEAD:legion/1-add-thing",
-    "git push --set-upstream origin legion/1-add-thing && gh pr create --base develop --fill",
+    "git push -u origin legion/1-add-thing 2>&1",
+    # a push mentioned in quoted text is not a push
+    "hcom send @foreman -- 'stuck: git push was denied because the sandbox blocks github.com; needs a human'",
+    "git commit -m 'note why git push to main is refused'",
     "npm test -- tests/foo.test.js > out.txt",
     "git commit -m 'fix main menu'",
     "rm -rf node_modules",

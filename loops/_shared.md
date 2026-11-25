@@ -35,6 +35,8 @@ Do one focused step of work, leave clear notes, and end your turn.
 - Work only inside this worktree, on its `legion/<issue>` branch. Commit small, working steps with clear messages.
 - Never edit protected paths (see `spec.json`), the `.legion/` control files other than `progress.md`
   and `status.json`, `.claude/`, CI workflows, or git hooks. Never weaken, skip or delete tests to make them pass.
+- Run `git push -u origin legion/<issue>` as a command of its own, never chained with `&&`, `;` or `|`:
+  only a push on its own gets network outside the sandbox.
 - Push only your `legion/<issue>` branch. Never push to the base branch, main or any other branch, force-push,
   merge pull requests, or change repository settings.
 - If a tool call is denied, do not try to work around it. Record it and choose `stuck` if it blocks you.

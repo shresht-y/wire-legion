@@ -71,6 +71,23 @@ The knowledge vault is now a private git repo (`.obsidian/workspace*.json`, `gra
 edits on Windows get committed is still open (Obsidian Git plugin, a scheduled task, or by hand). Obsidian Sync is
 enabled as a core plugin; if it is in use, git and Sync must not both write the same files.
 
+## First vault run through Praetorium (2026-11-24, laptop hub)
+A `vault` task filed two lessons with `prae append`; the vault's `.praetorium/events.jsonl` recorded them as
+`append` events with `agent`/`role` `vault`. So the settings' `env` reaches the agent's shell commands, and
+`PRAETORIUM_VAULT` pointed at the task's worktree.
+- **Folder trust, per repo:** the first two launches sat at Claude Code's trust prompt for the new worktree until the
+  iteration timed out. Trusting the parent `~/legion/worktrees` folder did not help. Running `claude` once inside the
+  worktree and accepting saved the trust under the main clone (`~/legion/repos/<name>`), and the next launch went
+  straight through. So each repo needs trusting once on each host, not each worktree.
+- **A chained push has no network:** the agent ran `git commit … && git push -u origin legion/…`. The sandbox's
+  `excludedCommands` match the whole command, so the push ran sandboxed and was refused `github.com:443`.
+  The command hook now refuses a `git push` that is chained or run through another command, saying why, and
+  `_shared.md` tells agents to push on their own.
+- **The hook misread pushes:** its regex took `2>&1` after `git push` for a branch, and a `git push` mentioned
+  inside an `hcom send` message for a real push. It now parses the command line (quotes, operators, redirections)
+  before checking pushes.
+- Commands that expand shell variables (`echo $?`) are refused in unattended runs; agents should run plain commands.
+
 ## Still open
 - The board's `Stage` field is created, but moving cards as labels change is Phase 2's board adapter.
 - Fine-grained tokens can't access Projects owned by a user account (a gap GitHub documents), so the agents' token

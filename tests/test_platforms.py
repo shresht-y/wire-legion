@@ -69,3 +69,13 @@ def test_git_bash_is_found_next_to_git_not_on_path(tmp_path):
     assert found == (git_root / "bin" / "bash.exe").resolve()
     assert git_bash(environ={}, which=lambda name: None) is None
     assert git_bash(environ={"CLAUDE_CODE_GIT_BASH_PATH": str(tmp_path / "nope.exe")}, which=lambda n: None) is None
+
+
+def test_doctor_reports_praetorium():
+    from types import SimpleNamespace
+
+    from wire_legion.cli import praetorium_status
+    assert praetorium_status(which=lambda _: None).startswith("WARNING  praetorium")
+    ok = praetorium_status(which=lambda _: "/bin/prae",
+                           runner=lambda *a, **k: SimpleNamespace(stdout="praetorium 0.0.1\n", stderr=""))
+    assert ok == "ok       praetorium: praetorium 0.0.1"

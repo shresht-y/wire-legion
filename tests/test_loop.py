@@ -348,3 +348,14 @@ def test_live_file_shows_a_usage_wait(tmp_path):
     assert driver.run().outcome == Outcome.DONE
     assert states[0]["state"] == "usage_wait" and states[0]["window"] == "five_hour"
     assert states[0]["wait_until"] == NOW + 600 + 120
+
+
+@pytest.mark.parametrize("loop, excluded", [("vault", True), ("build", False)])
+def test_the_vault_loop_keeps_praetorium_state_out_of_git(tmp_path, loop, excluded):
+    import subprocess
+    driver, _ = make_driver(tmp_path, [], [], [], task_spec=spec(loop=loop))
+    subprocess.run(["git", "init", "-q", str(driver.worktree)], check=True)
+    driver.prepare()
+    exclude = (driver.worktree / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+    assert "/.legion/" in exclude
+    assert ("/.praetorium/" in exclude) is excluded

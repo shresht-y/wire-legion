@@ -231,6 +231,10 @@ mkdir -p ~/legion
 git clone https://github.com/<you>/wire-legion ~/legion/wire-legion
 uv tool install --editable ~/legion/wire-legion
 git clone https://github.com/<you>/wire-legion-config ~/wire-legion-config
+# Praetorium's `prae`: the vault loop reads and writes the knowledge vault through it.
+# If the repo is private, the token needs read access to it.
+git clone https://github.com/<you>/praetorium ~/legion/praetorium
+uv tool install --editable ~/legion/praetorium
 echo 'export LEGION_CONFIG=~/wire-legion-config' >> ~/.bashrc
 echo 'export HERDR_SESSION=legion' >> ~/.bashrc     # herdr/hcom commands typed here reach the service's session
 . ~/.bashrc

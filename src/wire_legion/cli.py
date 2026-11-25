@@ -106,6 +106,17 @@ def terminal_problem(hcom_terminals: str, want: str) -> str | None:
     return None
 
 
+def praetorium_status(which=shutil.which, runner=subprocess.run) -> str:
+    """The vault loop writes the knowledge vault through Praetorium's `prae`. Only hosts that run it need it,
+    so a missing `prae` is a warning, not a failed check."""
+    if not which("prae"):
+        return ("WARNING  praetorium (`prae`) not installed: the vault loop needs it on the host that runs it. "
+                "See docs/host-setup.md, step 9")
+    out = runner(["prae", "--version"], capture_output=True, text=True)
+    version = (out.stdout or out.stderr).strip() or "?"
+    return f"ok       praetorium: {version}"
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     ok = True
     print(f"wire-legion {__version__}  (data: {data_dir()})")
@@ -149,6 +160,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if problem:
             print(f"  WARNING  {problem}")
             ok = False
+    print(f"  {praetorium_status(shutil.which)}")
     if platform == "windows":
         print("  note: no OS sandbox on native Windows. Agents here rely on the separate `legion` account, the permission "
               "rules and the hooks (docs/windows-worker.md)")

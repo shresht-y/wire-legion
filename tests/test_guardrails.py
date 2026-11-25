@@ -185,3 +185,16 @@ def test_git_common_dir_of_a_linked_worktree(tmp_path):
     assert git_common_dir(wt) == (repo / ".git").resolve()
     assert git_common_dir(repo) == (repo / ".git").resolve()
     assert git_common_dir(tmp_path / "missing") is None
+
+
+def test_every_agent_gets_a_praetorium_identity_but_only_the_vault_loop_gets_the_vault():
+    build = render_settings(make_spec(), Path("/home/legion/wt"), Path("/s.json"), python="python3", platform="linux")
+    assert build["env"] == {"PRAETORIUM_AGENT": "build", "PRAETORIUM_ROLE": "build", "PRAETORIUM_SESSION": "Demo#1"}
+    assert not any(rule.startswith("Bash(prae ") for rule in build["permissions"]["allow"])
+
+    vault_spec = TaskSpec.from_dict({**make_spec().to_dict(), "loop": "vault"})
+    vault = render_settings(vault_spec, Path("/home/legion/vault"), Path("/s.json"), python="python3", platform="linux")
+    assert vault["env"]["PRAETORIUM_VAULT"] == str(Path("/home/legion/vault"))
+    allow = vault["permissions"]["allow"]
+    assert {"Bash(prae search *)", "Bash(prae read *)", "Bash(prae append *)", "Bash(prae supersede *)"} <= set(allow)
+    assert not any(c.startswith("prae ") for c in vault["sandbox"]["excludedCommands"])  # prae stays sandboxed

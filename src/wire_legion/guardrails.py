@@ -5,6 +5,7 @@ The base rules live in guardrails/legion-settings.base.json. Per task we add:
 - allow rules for the spec's check commands,
 - PreToolUse hooks (command checks, tool-call cap) with absolute paths,
 - a status-line command that records the plan's usage-limit windows for the driver,
+- Praetorium's environment (agent identity, and the vault path for the vault loop) plus `prae` allow rules,
 - the OS sandbox on Linux, with no way for the agent to switch it off for a command.
 """
 
@@ -24,6 +25,22 @@ READ_ONLY_CONTROL_FILES = ("spec.json", "prompt.md", "ratelimits.json")
 # git push's network and credentials) run outside the sandbox by configuration. Taken from the allow rules,
 # so the two stay in step; Claude Code still checks them against the permission rules.
 UNSANDBOXED_PREFIXES = ("hcom ", "gh ", "git push ")
+# The vault loop reads and writes the knowledge vault through Praetorium's CLI (`prae`), which checks the vault's
+# schema and logs who changed what. Phase 1 runs it in direct mode on the vault loop's own worktree.
+PRAETORIUM_LOOPS = ("vault",)
+PRAETORIUM_COMMANDS = ("prae search ", "prae read ", "prae append ", "prae supersede ")
+
+
+def praetorium_env(spec: TaskSpec, worktree: Path) -> dict[str, str]:
+    """Identity for Praetorium's event log on every agent; the vault path only where the loop may use the vault."""
+    env = {
+        "PRAETORIUM_AGENT": spec.loop,  # the role, until named agent profiles exist
+        "PRAETORIUM_ROLE": spec.loop,
+        "PRAETORIUM_SESSION": f"{spec.project}#{spec.issue or 'x'}",
+    }
+    if spec.loop in PRAETORIUM_LOOPS:
+        env["PRAETORIUM_VAULT"] = str(worktree)
+    return env
 
 
 def abs_rule_path(path: Path | str) -> str:
@@ -67,6 +84,10 @@ def render_settings(
 
     for check in spec.checks:
         perms["allow"].append(f"Bash({check}*)")
+
+    base["env"] = {**base.get("env", {}), **praetorium_env(spec, worktree)}
+    if spec.loop in PRAETORIUM_LOOPS:
+        perms["allow"] += [f"Bash({command}*)" for command in PRAETORIUM_COMMANDS]
 
     py = python or sys.executable
     hooks = guardrails_dir() / "hooks"

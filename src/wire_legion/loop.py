@@ -22,7 +22,7 @@ from typing import Callable
 from wire_legion.backends import AgentBackend, WaitResult
 from wire_legion.breaker import BreakerConfig, CircuitBreaker, IterationResult
 from wire_legion.checks import exclude_from_git, git_common_dir, git_head, run_checks
-from wire_legion.guardrails import CONTROL_DIR, write_settings
+from wire_legion.guardrails import CONTROL_DIR, PRAETORIUM_LOOPS, write_settings
 from wire_legion.paths import loops_dir
 from wire_legion.spec import TaskSpec
 
@@ -81,6 +81,8 @@ class LoopDriver:
         self.task_dir.mkdir(parents=True, exist_ok=True)
         self.control.mkdir(parents=True, exist_ok=True)
         exclude_from_git(self.worktree, f"/{CONTROL_DIR}/")
+        if self.spec.loop in PRAETORIUM_LOOPS:
+            exclude_from_git(self.worktree, "/.praetorium/")  # Praetorium's lock and event log in the vault
         (self.control / "spec.json").write_text(json.dumps(self.spec.to_dict(), indent=2), encoding="utf-8")
         saved_progress = self.task_dir / "progress.md"
         progress = self.control / "progress.md"

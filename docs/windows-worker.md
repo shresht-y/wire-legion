@@ -105,7 +105,7 @@ Register-ScheduledTask -TaskName "Legion autodeploy" -Action $action -Trigger $t
 ```
 
 ## Checks before the pilot (Phase 2a)
-1. **The Phase 0 backend checks, natively with zellij** (`phase0-findings.md`, "PHASE0" items): launch and the
+1. **The Phase 0 backend checks, natively with zellij** (the config repo's `docs/phase0-findings.md`, "PHASE0" items): launch and the
    agent's name, the idle event and its exit codes, token totals from `cost-state`, waiting for background work,
    stop. Record the results there.
 2. **A Windows project's checks, natively,** in its clone: for the pilot, `cargo fmt`, clippy and `cargo test`. Its

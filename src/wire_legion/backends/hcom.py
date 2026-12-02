@@ -1,6 +1,6 @@
 """hcom backend: hcom launches each iteration's Claude into a herdr pane and reports exact, hook-based idle events.
 
-Command and output shapes were confirmed on a WSL2 host with hcom 0.7.31 (see docs/phase0-findings.md).
+Command and output shapes were confirmed on a WSL2 host with hcom 0.7.31 (see docs/phase0-findings.md in the config repo).
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from wire_legion.backends._proc import USAGE_LIMIT_PATTERN, BackendError, parse_
 from wire_legion.backends.herdr import DEFAULT_SESSION, ensure_workspace, herdr_env
 
 # The Claude Code version whose session-log format (background tasks, `cost-state`) this backend was checked against.
-# `legion doctor` warns when the installed version differs; rerun the checks in docs/phase0-findings.md then.
+# `legion doctor` warns when the installed version differs; rerun the checks in the config repo's docs/phase0-findings.md then.
 VERIFIED_CLAUDE_VERSION = "2.1.330"
 TASK_ID = re.compile(r"<task-id>\s*([^<\s]+)\s*</task-id>")
 

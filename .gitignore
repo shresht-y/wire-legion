@@ -11,3 +11,5 @@ tasks/
 runs/
 reports/
 .legion/
+# host-specific findings (IPs, hostnames) live in wire-legion-config/docs/phase0-findings.md
+docs/phase0-findings.md

@@ -1,4 +1,4 @@
-"""HcomBackend against hcom 0.7.31 output captured on a real host (docs/phase0-findings.md)."""
+"""HcomBackend against hcom 0.7.31 output captured on a real host (docs/phase0-findings.md in the config repo)."""
 
 import json
 import subprocess

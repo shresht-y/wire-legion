@@ -14,7 +14,7 @@ The same steps work on both hosts:
 The desktop is your everyday machine. You write Wire Legion's code there (see [development.md](development.md)), and its distro runs the legion only when you lend it or travel. See [Before a trip](#before-a-trip-desktop).
 
 About an hour per host. **(Windows)** steps run in an admin PowerShell; **(legion)** steps run inside the distro.
-Items marked **VERIFY** are untested assumptions: record what you see in `docs/phase0-findings.md`.
+Items marked **VERIFY** are untested assumptions: record what you see in the config repo's `docs/phase0-findings.md`.
 
 If WSL2 turns out to be unreliable as a host (it keeps shutting down, or the networking won't cooperate),
 use the [Hyper-V fallback](#fallback-hyper-v-vm) at the end.
@@ -193,7 +193,7 @@ hcom config terminal --info                        # confirm the herdr preset is
 hcom config terminal herdr
 hcom config auto_subscribe blocked,stopped,collision
 ```
-Record `herdr --version`, `hcom --version` and `claude --version` in `docs/phase0-findings.md`.
+Record `herdr --version`, `hcom --version` and `claude --version` in the config repo's `docs/phase0-findings.md`.
 
 In `~/.claude/settings.json` (user scope, `legion` user only), merged into what `herdr integration install` wrote:
 ```json
@@ -201,7 +201,7 @@ In `~/.claude/settings.json` (user scope, `legion` user only), merged into what 
 ```
 - `denyInsteadOfPrompting`: an unattended agent gets a "no" instead of sitting at an approval prompt.
 - `DISABLE_AUTOUPDATER`: Claude Code updates itself on first run (the desktop jumped from 2.1.330 to 2.1.331 at login). The hcom backend parses Claude Code's session log, checked on `VERIFIED_CLAUDE_VERSION` in `backends/hcom.py`, and `legion doctor` warns on any other version. After setting it, rerun the pinned installer.
-  Upgrade on purpose: rerun the backend checks in `phase0-findings.md`, then bump `VERIFIED_CLAUDE_VERSION` and the version here.
+  Upgrade on purpose: rerun the backend checks in the config repo's `docs/phase0-findings.md`, then bump `VERIFIED_CLAUDE_VERSION` and the version here.
 
 ## 8. Run herdr as a service (legion)
 
@@ -286,7 +286,7 @@ When you're back: `Disable-ScheduledTask -TaskName "Legion keepalive"`, comment 
 Until Phase 2 adds `legion pause --now`, run `wsl -d legion -- legion pause` and wait for the current iteration to finish before shutting Windows down.
 Phase 2 also adds a desktop shortcut, *Legion: pause & shut down*. Per-iteration checkpoints (also Phase 2) make a hard power-off lose at most the iteration in progress.
 
-## Things to record in `docs/phase0-findings.md`
+## Things to record in the config repo's `docs/phase0-findings.md`
 
 - `wsl --install --name` worked, or the import route was needed.
 - Keepalive: still running after 30 minutes with no terminals, and after a reboot plus auto sign-in.
@@ -296,7 +296,7 @@ Phase 2 also adds a desktop shortcut, *Legion: pause & shut down*. Per-iteration
 - `hcom transcript <name> --detailed --json`: where token counts appear.
 - Tool versions.
 
-The hcom backend (`src/wire_legion/backends/hcom.py`) was adjusted to match what the laptop run found; see `docs/phase0-findings.md`.
+The hcom backend (`src/wire_legion/backends/hcom.py`) was adjusted to match what the laptop run found; see the config repo's `docs/phase0-findings.md`.
 
 ---
 

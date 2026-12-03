@@ -1,7 +1,7 @@
 name: ci
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
     # labeled/unlabeled: adding or removing human-approved-guardrails re-runs the guardrail check
     types: [opened, synchronize, reopened, labeled, unlabeled]

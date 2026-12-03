@@ -5,13 +5,20 @@ Unit tests run anywhere. The sandbox, herdr panes, hcom events and usage limits 
 
 ## The loop
 
-1. Work on a branch in `C:\Users\shres\Documents\GitHub\wire-legion`, then run the tests:
+New work lands on `develop` first. `main` is the release branch: the default branch, the one people clone, and the
+only one the laptop runs unattended. It gets only what you have tried on `develop` and found working. Both branches
+take changes only through pull requests (owner decision 2026-12-02).
+
+1. Start a branch from `develop` in `C:\Users\shres\Documents\GitHub\wire-legion`, then run the tests:
    ```powershell
    uv run pytest -q --basetemp "$env:TEMP\wl-pytest"
    ```
    `--basetemp` avoids a WinError 5 on `%TEMP%\pytest-of-<user>` on this PC.
-2. Merge to `main` and push.
-3. Deploy to the laptop:
+2. Push it, open a pull request into `develop` (`gh pr create --base develop`), and merge it once CI passes.
+3. Try it on the laptop: `.\scripts\deploy.ps1 -Ref develop`, between tasks.
+4. Once it works, release: open a pull request from `develop` into `main`
+   (`gh pr create --base main --head develop`), merge it, and tag the merge (`v<major>.<minor>.<patch>`).
+5. Deploy `main` to the laptop. This also takes the laptop off `develop`:
    ```powershell
    .\scripts\deploy.ps1
    ```
@@ -21,7 +28,7 @@ Unit tests run anywhere. The sandbox, herdr panes, hcom events and usage limits 
    - fast-forwards to `origin/main`, and reinstalls only if `pyproject.toml` changed (the install is editable)
    - runs `legion doctor`, then `legion resume`, unless the host was already paused before the deploy
    Or skip this step and let the scheduled deploy pick it up (below).
-4. Watch it run: `ssh legion@legion-laptop`, then `legion status --watch` or `herdr session attach legion`.
+6. Watch it run: `ssh legion@legion-laptop`, then `legion status --watch` or `herdr session attach legion`.
 
 ## Scheduled deploy
 

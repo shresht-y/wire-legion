@@ -176,6 +176,17 @@ How that maps onto the design:
   A failed `verify` sends the task back to `build` once, then on to the owner. Each edge carries its artifacts
   (spec, progress, verdict, evidence). The coordinator walks the graph; the foreman writes specs and makes or
   escalates decisions, but doesn't route.
+- **Landing and releasing: the owner is the release gate** (owner's decision, 2026-12-02).
+  - Work that clears the graph lands on the project's base branch (`develop`).
+  - The foreman then tells the owner what landed and how to try it.
+  - The owner tests `develop`. When it works, the owner approves a release: a pull request from `develop` into the
+    release branch (`main`), tagged once merged.
+  - `main` is what users clone, so it only gets what the owner has tested. The legion never targets it without that
+    approval. Code already enforces that: legion branches and PRs go only to the base branch, the command hook
+    refuses pushes to other branches, and branch protection and the guard workflow catch anything that slips
+    through.
+  - Today the owner merges legion PRs into `develop` too. Later the legion merges its own PR into `develop` once
+    `verify` passes, CI is green and no guardrail label is pending. That rule lives in the driver, with a test.
 - **Placement:** each node instance runs on a worker that matches the project's platform, and `live` also needs the
   desktop lock. So for the pilot, the manager on WSL hands a pilot task to the Windows worker, which runs its
   `test`, `build`, `verify` and `live` agents. Other projects' nodes run on the Linux worker.
@@ -199,7 +210,7 @@ How that maps onto the design:
 | Laptop, Windows, the `legion` account (**Windows worker**) | Loops for `platform = "windows"` projects: build, test, verify. Live checks on the desktop. The `srt` sandbox if its trial passes |
 | Desktop | Your daily machine. Later a spare worker for both platforms |
 | GitHub | Issues and the board, legion PRs to the base branch, the guard, CI, Greptile |
-| You | Answers to escalated decisions (Telegram or the Claude app). Review of live-check reports and PRs. Merges and releases |
+| You | Answers to escalated decisions (Telegram or the Claude app). Review of live-check reports and PRs. Testing what lands on `develop`, and approving each release to `main` |
 
 ## Build list
 **Done:**
@@ -246,6 +257,10 @@ How that maps onto the design:
   - a waiting-for-decision state in the driver;
   - the foreman's written decision rules, including live-check approvals;
   - the decision log.
+- **The release gate:**
+  - the foreman's "ready to test on `develop`" message, listing what landed and how to try it;
+  - a release step that opens the `develop` → `main` pull request only after the owner approves it;
+  - later, the legion merging its own verified PRs into `develop`, gated in the driver.
 - **The agent graph in code:** a graph definition per kind of work, walked by the coordinator; the foreman's
   routing rules move out of its prompt; a `live` loop template.
 - **New for platforms:**

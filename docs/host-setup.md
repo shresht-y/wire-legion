@@ -231,14 +231,37 @@ mkdir -p ~/legion
 git clone https://github.com/<you>/wire-legion ~/legion/wire-legion
 uv tool install --editable ~/legion/wire-legion
 git clone https://github.com/<you>/wire-legion-config ~/wire-legion-config
-# Praetorium's `prae`: the vault loop reads and writes the knowledge vault through it.
+# Praetorium's `prae`: every agent reads the knowledge vault, and the vault loop writes it, through it.
 # If the repo is private, the token needs read access to it.
 git clone https://github.com/<you>/praetorium ~/legion/praetorium
 uv tool install --editable ~/legion/praetorium
 echo 'export LEGION_CONFIG=~/wire-legion-config' >> ~/.bashrc
 echo 'export HERDR_SESSION=legion' >> ~/.bashrc     # herdr/hcom commands typed here reach the service's session
 . ~/.bashrc
-legion doctor
+```
+
+Then point the legion at Praetorium's engine (`praetoriumd`), on the hub or over the tailnet. Every agent this host
+launches gets these three variables in its settings:
+- `PRAETORIUM_URL` and `PRAETORIUM_TOKEN`: `prae` sends every command to the engine. Make the token on the hub with
+  `praetoriumd token new --label "legion <host>"`. The vault loop won't start without them.
+- `PRAETORIUM_VAULT`: the vault's folder on this host, if it has one. The vault guardrail denies agents every way into
+  it but `prae` (file tools, the vault's MCP server, shell commands naming it), and `prae` reads it directly while the
+  engine is down. Unset, there's no folder to fence.
+
+They go in one file only you can read. The shell and the herdr service (step 8) both load it, so `legion spawn` sees
+them wherever it runs. The token also ends up in each task's `settings.json`, which the driver writes owner-only and
+lists in that task folder's `.gitignore`.
+```bash
+mkdir -p ~/.config/legion ~/.config/systemd/user/herdr.service.d
+install -m 600 /dev/null ~/.config/legion/praetorium.env
+printf '%s\n' 'PRAETORIUM_URL=http://127.0.0.1:7341' 'PRAETORIUM_TOKEN=<the token>' \
+  'PRAETORIUM_VAULT=/home/legion/vault' > ~/.config/legion/praetorium.env    # the full path: systemd has no ~
+echo 'set -a; . ~/.config/legion/praetorium.env; set +a' >> ~/.bashrc
+printf '[Service]\nEnvironmentFile=%%h/.config/legion/praetorium.env\n' \
+  > ~/.config/systemd/user/herdr.service.d/praetorium.conf
+systemctl --user daemon-reload && systemctl --user restart herdr
+. ~/.bashrc
+legion doctor        # shows the engine and the fenced vault folder
 ```
 
 ## 10. Check it works

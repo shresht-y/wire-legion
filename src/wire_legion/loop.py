@@ -22,13 +22,13 @@ from typing import Callable
 from wire_legion.backends import AgentBackend, WaitResult
 from wire_legion.breaker import BreakerConfig, CircuitBreaker, IterationResult
 from wire_legion.checks import exclude_from_git, git_common_dir, git_head, run_checks
-from wire_legion.guardrails import CONTROL_DIR, PRAETORIUM_LOOPS, write_settings
+from wire_legion.guardrails import CONTROL_DIR, write_settings
 from wire_legion.paths import loops_dir
 from wire_legion.spec import TaskSpec
 
 PROGRESS_TAIL_LINES = 200
 VALID_STATES = ("continue", "done", "stuck")
-COMMITTING_LOOPS = ("build", "test", "vault", "retro")
+COMMITTING_LOOPS = ("build", "test", "retro")  # the vault loop writes through Praetorium, whose git sync commits
 LIVE_FILE = "live.json"  # <task_dir>/live.json: what a running loop is doing now; removed when it finishes
 
 
@@ -81,8 +81,6 @@ class LoopDriver:
         self.task_dir.mkdir(parents=True, exist_ok=True)
         self.control.mkdir(parents=True, exist_ok=True)
         exclude_from_git(self.worktree, f"/{CONTROL_DIR}/")
-        if self.spec.loop in PRAETORIUM_LOOPS:
-            exclude_from_git(self.worktree, "/.praetorium/")  # Praetorium's lock and event log in the vault
         (self.control / "spec.json").write_text(json.dumps(self.spec.to_dict(), indent=2), encoding="utf-8")
         saved_progress = self.task_dir / "progress.md"
         progress = self.control / "progress.md"

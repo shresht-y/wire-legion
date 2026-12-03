@@ -3,16 +3,19 @@
 The base rules live in guardrails/legion-settings.base.json. Per task we add:
 - deny rules for the spec's protected paths and the loop's own control files, as absolute paths,
 - allow rules for the spec's check commands,
-- PreToolUse hooks (command checks, tool-call cap) with absolute paths,
+- PreToolUse hooks (command checks, vault access, tool-call cap) with absolute paths,
 - a status-line command that records the plan's usage-limit windows for the driver,
-- Praetorium's environment (agent identity, and the vault path for the vault loop) plus `prae` allow rules,
+- Praetorium's environment (agent identity, and the engine's address and token from this host) plus `prae` allow
+  rules, and the vault guardrail: the vault is reached only through `prae`,
 - the OS sandbox on Linux, with no way for the agent to switch it off for a command.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from wire_legion.paths import guardrails_dir
@@ -24,23 +27,58 @@ READ_ONLY_CONTROL_FILES = ("spec.json", "prompt.md", "ratelimits.json")
 # Allowed commands that need more than the worktree (hcom's database in ~/.hcom, gh's config and the network,
 # git push's network and credentials) run outside the sandbox by configuration. Taken from the allow rules,
 # so the two stay in step; Claude Code still checks them against the permission rules.
-UNSANDBOXED_PREFIXES = ("hcom ", "gh ", "git push ")
-# The vault loop reads and writes the knowledge vault through Praetorium's CLI (`prae`), which checks the vault's
-# schema and logs who changed what. Phase 1 runs it in direct mode on the vault loop's own worktree.
-PRAETORIUM_LOOPS = ("vault",)
-PRAETORIUM_COMMANDS = ("prae search ", "prae read ", "prae append ", "prae supersede ")
+# `prae` talks to Praetorium's engine (client mode), which needs the network, even on localhost.
+UNSANDBOXED_PREFIXES = ("hcom ", "gh ", "git push ", "prae ")
+# Every legionnaire reaches the knowledge vault only through Praetorium's CLI (`prae`), in client mode against the
+# engine (`praetoriumd`): it checks each write against the vault's schema, takes leases and logs who changed what.
+# Everyone may search and read; only the vault loop writes. The vault guardrail hook denies every other way in.
+PRAETORIUM_READS = ("prae search ", "prae read ")
+PRAETORIUM_WRITES = ("prae append ", "prae supersede ", "prae create ")
+PRAETORIUM_WRITERS = ("vault",)
+# Taken from the host that launches the agent. The token stays out of git: see write_settings.
+PRAETORIUM_HOST_VARS = ("PRAETORIUM_URL", "PRAETORIUM_TOKEN", "PRAETORIUM_VAULT")
+VAULT_MCP_SERVERS = ("vault",)  # the Obsidian vault's own MCP server, which edits files directly
+VAULT_HOOK_MATCHER = "|".join(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Bash",
+                               "PowerShell", *(f"mcp__{server}__.*" for server in VAULT_MCP_SERVERS)])
 
 
-def praetorium_env(spec: TaskSpec, worktree: Path) -> dict[str, str]:
-    """Identity for Praetorium's event log on every agent; the vault path only where the loop may use the vault."""
+def praetorium_env(spec: TaskSpec, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Identity for Praetorium's event log, and this host's engine address and token, for every agent.
+
+    `PRAETORIUM_VAULT` lets `prae` read the vault directly when the engine is down (it never writes that way).
+    """
+    environ = os.environ if environ is None else environ
     env = {
         "PRAETORIUM_AGENT": spec.loop,  # the role, until named agent profiles exist
         "PRAETORIUM_ROLE": spec.loop,
         "PRAETORIUM_SESSION": f"{spec.project}#{spec.issue or 'x'}",
     }
-    if spec.loop in PRAETORIUM_LOOPS:
-        env["PRAETORIUM_VAULT"] = str(worktree)
+    env.update({name: environ[name] for name in PRAETORIUM_HOST_VARS if environ.get(name)})
     return env
+
+
+def vault_paths(environ: Mapping[str, str] | None = None) -> list[Path]:
+    """The knowledge vaults on this host that agents may reach only through `prae`: `PRAETORIUM_VAULT`."""
+    environ = os.environ if environ is None else environ
+    vault = environ.get("PRAETORIUM_VAULT", "").strip()
+    return [Path(vault).expanduser()] if vault else []
+
+
+def launch_problem(spec: TaskSpec, worktree: Path, environ: Mapping[str, str] | None = None) -> str | None:
+    """Why this host can't launch this loop with its vault rules, or None."""
+    environ = os.environ if environ is None else environ
+    if environ.get("PRAETORIUM_URL") and not environ.get("PRAETORIUM_TOKEN"):
+        return "PRAETORIUM_URL is set but PRAETORIUM_TOKEN isn't: `prae` can't reach the engine without it"
+    if spec.loop in PRAETORIUM_WRITERS and not environ.get("PRAETORIUM_URL"):
+        return (f"the {spec.loop} loop writes the vault through Praetorium's engine: set PRAETORIUM_URL and "
+                "PRAETORIUM_TOKEN on this host (docs/host-setup.md)")
+    wt = worktree.resolve()
+    for vault in vault_paths(environ):
+        v = vault.resolve()
+        if wt == v or v in wt.parents or wt in v.parents:
+            return (f"the worktree {worktree} overlaps the knowledge vault {vault}; agents reach the vault only "
+                    "through `prae`, so give the loop a worktree outside it")
+    return None
 
 
 def abs_rule_path(path: Path | str) -> str:
@@ -63,6 +101,7 @@ def render_settings(
     tool_cap: int = 150,
     extra_write: list[Path] | None = None,
     platform: str | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> dict:
     base = json.loads((guardrails_dir() / "legion-settings.base.json").read_text(encoding="utf-8"))
     perms = base["permissions"]
@@ -85,17 +124,27 @@ def render_settings(
     for check in spec.checks:
         perms["allow"].append(f"Bash({check}*)")
 
-    base["env"] = {**base.get("env", {}), **praetorium_env(spec, worktree)}
-    if spec.loop in PRAETORIUM_LOOPS:
-        perms["allow"] += [f"Bash({command}*)" for command in PRAETORIUM_COMMANDS]
+    base["env"] = {**base.get("env", {}), **praetorium_env(spec, environ)}
+    commands = PRAETORIUM_READS + (PRAETORIUM_WRITES if spec.loop in PRAETORIUM_WRITERS else ())
+    perms["allow"] += [f"Bash({command}*)" for command in commands]
+    vaults = vault_paths(environ)
+    # The vault guardrail hook below is the full check; these rules stop the plain cases even if it can't run.
+    perms["deny"] += [f"mcp__{server}" for server in VAULT_MCP_SERVERS]
+    for vault in vaults:
+        perms["deny"] += [f"Read({abs_rule_path(vault)}/**)", f"Edit({abs_rule_path(vault)}/**)"]
 
     py = python or sys.executable
     hooks = guardrails_dir() / "hooks"
+    fenced = "".join(f' "{str(vault).rstrip(os.sep + "/")}"' for vault in vaults)
     base["hooks"] = {
         "PreToolUse": [
             {
                 "matcher": "Bash|PowerShell",  # PowerShell is denied on Windows; checked too in case it's allowed
                 "hooks": [{"type": "command", "command": f'"{py}" "{hooks / "check_command.py"}"'}],
+            },
+            {
+                "matcher": VAULT_HOOK_MATCHER,
+                "hooks": [{"type": "command", "command": f'"{py}" "{hooks / "vault_access.py"}"' + fenced}],
             },
             {
                 "matcher": "*",
@@ -130,7 +179,18 @@ def unsandboxed_commands(allow_rules: list[str]) -> list[str]:
 
 
 def write_settings(spec: TaskSpec, worktree: Path, settings_path: Path, **kwargs) -> Path:
+    """Write the settings. They hold the engine's token, so the file is the owner's alone (on POSIX) and stays out
+    of the config repo's git: its folder's .gitignore lists it."""
     settings = render_settings(spec, worktree, settings_path, **kwargs)
     settings_path.parent.mkdir(parents=True, exist_ok=True)
-    settings_path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    ignore = settings_path.parent / ".gitignore"
+    listed = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
+    if settings_path.name not in listed:
+        with ignore.open("a", encoding="utf-8") as f:
+            f.write(f"{settings_path.name}\n")
+    fd = os.open(settings_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(settings, indent=2))
+    if os.name == "posix":
+        os.chmod(settings_path, 0o600)  # an existing file keeps its old mode through os.open
     return settings_path

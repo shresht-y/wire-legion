@@ -1,3 +1,5 @@
 # what a loop is doing right now on this host; meaningless anywhere else
 tasks/*/live.json
 tasks/*/live.json.tmp
+# a task's Claude Code settings hold Praetorium's token (the driver also lists them in the task's own .gitignore)
+tasks/*/settings.json

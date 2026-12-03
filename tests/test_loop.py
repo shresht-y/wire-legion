@@ -350,12 +350,24 @@ def test_live_file_shows_a_usage_wait(tmp_path):
     assert states[0]["wait_until"] == NOW + 600 + 120
 
 
-@pytest.mark.parametrize("loop, excluded", [("vault", True), ("build", False)])
-def test_the_vault_loop_keeps_praetorium_state_out_of_git(tmp_path, loop, excluded):
+def test_the_control_files_stay_out_of_git(tmp_path):
     import subprocess
-    driver, _ = make_driver(tmp_path, [], [], [], task_spec=spec(loop=loop))
+    driver, _ = make_driver(tmp_path, [], [], [], task_spec=spec(loop="vault"))
     subprocess.run(["git", "init", "-q", str(driver.worktree)], check=True)
     driver.prepare()
     exclude = (driver.worktree / ".git" / "info" / "exclude").read_text(encoding="utf-8").splitlines()
     assert "/.legion/" in exclude
-    assert ("/.praetorium/" in exclude) is excluded
+    assert "/.praetorium/" not in exclude  # the vault loop's worktree no longer holds the vault
+
+
+def test_the_vault_loop_makes_progress_without_commits(tmp_path):
+    # It writes through Praetorium's engine, whose git sync commits, so an iteration without a commit is normal.
+    driver, _ = make_driver(
+        tmp_path,
+        steps=[(WaitResult.IDLE, CONT, 10)] * 4 + [(WaitResult.IDLE, {**DONE, "acceptance": []}, 10)],
+        commits=["c0"] * 6,
+        failures=[[]] * 5,
+        task_spec=spec(loop="vault", checks=[], acceptance=[]),
+    )
+    report = driver.run()
+    assert report.outcome == Outcome.DONE and report.iterations == 5

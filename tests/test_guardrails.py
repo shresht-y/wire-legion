@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from wire_legion.guardrails import abs_rule_path, render_settings
+from wire_legion.guardrails import VAULT_HOOK_MATCHER, abs_rule_path, render_settings
 from wire_legion.paths import guardrails_dir
 from wire_legion.spec import TaskSpec
 
@@ -36,7 +36,7 @@ def test_render_settings_adds_task_rules():
     assert "Bash(npm test*)" in allow
     assert s["permissions"]["defaultMode"] == "acceptEdits"
     assert s["sandbox"]["enabled"] is True
-    assert {h["matcher"] for h in s["hooks"]["PreToolUse"]} == {"Bash|PowerShell", "*"}
+    assert {h["matcher"] for h in s["hooks"]["PreToolUse"]} == {"Bash|PowerShell", VAULT_HOOK_MATCHER, "*"}
     assert "PowerShell" not in deny  # only denied on Windows
 
 
@@ -209,14 +209,29 @@ def test_git_common_dir_of_a_linked_worktree(tmp_path):
     assert git_common_dir(tmp_path / "missing") is None
 
 
-def test_every_agent_gets_a_praetorium_identity_but_only_the_vault_loop_gets_the_vault():
-    build = render_settings(make_spec(), Path("/home/legion/wt"), Path("/s.json"), python="python3", platform="linux")
-    assert build["env"] == {"PRAETORIUM_AGENT": "build", "PRAETORIUM_ROLE": "build", "PRAETORIUM_SESSION": "Demo#1"}
-    assert not any(rule.startswith("Bash(prae ") for rule in build["permissions"]["allow"])
+ENGINE = {"PRAETORIUM_URL": "http://127.0.0.1:7341", "PRAETORIUM_TOKEN": "t0ken", "PRAETORIUM_VAULT": "/srv/vault"}
+
+
+def test_every_agent_gets_a_praetorium_identity_and_the_engine_but_only_the_vault_loop_writes():
+    build = render_settings(make_spec(), Path("/home/legion/wt"), Path("/s.json"), python="python3", platform="linux",
+                            environ=ENGINE)
+    assert build["env"] == {"PRAETORIUM_AGENT": "build", "PRAETORIUM_ROLE": "build", "PRAETORIUM_SESSION": "Demo#1",
+                            **ENGINE}
+    allow = build["permissions"]["allow"]
+    assert {"Bash(prae search *)", "Bash(prae read *)"} <= set(allow)
+    assert not {"Bash(prae append *)", "Bash(prae supersede *)", "Bash(prae create *)"} & set(allow)
 
     vault_spec = TaskSpec.from_dict({**make_spec().to_dict(), "loop": "vault"})
-    vault = render_settings(vault_spec, Path("/home/legion/vault"), Path("/s.json"), python="python3", platform="linux")
-    assert vault["env"]["PRAETORIUM_VAULT"] == str(Path("/home/legion/vault"))
+    vault = render_settings(vault_spec, Path("/home/legion/wt"), Path("/s.json"), python="python3", platform="linux",
+                            environ=ENGINE)
     allow = vault["permissions"]["allow"]
-    assert {"Bash(prae search *)", "Bash(prae read *)", "Bash(prae append *)", "Bash(prae supersede *)"} <= set(allow)
-    assert not any(c.startswith("prae ") for c in vault["sandbox"]["excludedCommands"])  # prae stays sandboxed
+    assert {"Bash(prae search *)", "Bash(prae read *)", "Bash(prae append *)", "Bash(prae supersede *)",
+            "Bash(prae create *)"} <= set(allow)
+    # prae talks to the engine over the network, so it runs outside the sandbox, as allowed and no further.
+    assert {"prae search *", "prae append *"} <= set(vault["sandbox"]["excludedCommands"])
+
+
+def test_without_an_engine_on_the_host_agents_get_only_their_identity():
+    s = render_settings(make_spec(), Path("/home/legion/wt"), Path("/s.json"), python="python3", platform="linux",
+                        environ={})
+    assert s["env"] == {"PRAETORIUM_AGENT": "build", "PRAETORIUM_ROLE": "build", "PRAETORIUM_SESSION": "Demo#1"}

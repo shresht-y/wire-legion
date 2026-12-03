@@ -1,6 +1,7 @@
 # Wire Legion
 
-A self-improving fleet of Claude Code loop agents. A foreman reads your GitHub Issues, writes a task
+A self-improving fleet of AI coding agents running in loops, built to mix different agents. Claude Code is
+the first supported agent; other agent CLIs are planned. A foreman reads your GitHub Issues, writes a task
 spec, and sends a legionnaire to run a loop on it: build, test, verify, plan, research, vault or retro.
 Agents live in [herdr](https://herdr.dev) panes and are wired together with [hcom](https://github.com/aannoo/hcom).
 Every night the retro loop proposes small, evidence-backed changes to the agents' playbooks as a PR you approve.
@@ -11,7 +12,7 @@ Every night the retro loop proposes small, evidence-backed changes to the agents
 ## Ideas
 - **Control flow lives in code, not in the model.** The `legion` driver owns iterations, timeouts,
   budgets and the circuit breaker. The model does one iteration at a time.
-- **Ralph loops with fresh context.** Each iteration is a new Claude Code process; state carries over
+- **Ralph loops with fresh context.** Each iteration is a new agent process (Claude Code today); state carries over
   only through `.legion/progress.md` and git. Long contexts degrade; files don't.
 - **Done means the driver agrees.** The driver re-runs the spec's checks itself and verifies the
   acceptance claims. Tests are written by the `test` loop and protected from the `build` loop.

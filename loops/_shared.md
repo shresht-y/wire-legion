@@ -39,6 +39,9 @@ Do one focused step of work, leave clear notes, and end your turn.
   only a push on its own gets network outside the sandbox.
 - Push only your `legion/<issue>` branch. Never push to the base branch, main or any other branch, force-push,
   merge pull requests, or change repository settings.
+- The knowledge vault (Obsidian) is reached only through Praetorium: `prae search "<words>"` finds bullets and
+  `prae read "<note>"` reads a note, or `"<note>#<heading>"` one section. A spec `context` entry starting `vault:`
+  names a note to read this way. Opening the vault's files any other way is denied.
 - If a tool call is denied, do not try to work around it. Record it and choose `stuck` if it blocks you.
 - Messages (hcom): message `@foreman` only when you are done, stuck, or have a question the spec can't answer.
   Look at another agent's work (`hcom transcript <name>`) only when the spec names it as a dependency.

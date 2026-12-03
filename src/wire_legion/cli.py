@@ -13,6 +13,7 @@ from pathlib import Path
 
 from wire_legion import __version__
 from wire_legion.backends.hcom import claude_version_warning
+from wire_legion.guardrails import launch_problem
 from wire_legion.paths import config_dir, data_dir, guardrails_dir
 from wire_legion.platforms import default_terminal, host_platform, wrong_host
 from wire_legion.spec import SpecError, TaskSpec
@@ -107,14 +108,34 @@ def terminal_problem(hcom_terminals: str, want: str) -> str | None:
 
 
 def praetorium_status(which=shutil.which, runner=subprocess.run) -> str:
-    """The vault loop writes the knowledge vault through Praetorium's `prae`. Only hosts that run it need it,
-    so a missing `prae` is a warning, not a failed check."""
+    """Agents read the knowledge vault, and the vault loop writes it, through Praetorium's `prae`. A host without
+    it can still run code loops, so a missing `prae` is a warning, not a failed check."""
     if not which("prae"):
-        return ("WARNING  praetorium (`prae`) not installed: the vault loop needs it on the host that runs it. "
-                "See docs/host-setup.md, step 9")
+        return ("WARNING  praetorium (`prae`) not installed: agents on this host can't read the vault, and the vault "
+                "loop can't run here. See docs/host-setup.md, step 9")
     out = runner(["prae", "--version"], capture_output=True, text=True)
     version = (out.stdout or out.stderr).strip() or "?"
     return f"ok       praetorium: {version}"
+
+
+def vault_status(environ=os.environ) -> list[str]:
+    """How agents launched here will reach the vault: the engine they talk to, and the vault path the guardrail
+    fences. Warnings, not failed checks: a host that runs only code loops needs neither."""
+    lines = []
+    url, token, vault = (environ.get(name, "") for name in ("PRAETORIUM_URL", "PRAETORIUM_TOKEN", "PRAETORIUM_VAULT"))
+    if url and token:
+        lines.append(f"ok       praetorium engine: {url} (token set)")
+    elif url:
+        lines.append("WARNING  PRAETORIUM_URL is set but PRAETORIUM_TOKEN isn't: `prae` can't reach the engine")
+    else:
+        lines.append("WARNING  PRAETORIUM_URL not set: agents here can't use the engine, and the vault loop won't start")
+    if vault:
+        lines.append(f"ok       vault guardrail: agents reach {vault} only through `prae`")
+    else:
+        # Normal everywhere but the hub's Windows, the one place that holds the vault (decided 2026-12-03).
+        lines.append("note     no PRAETORIUM_VAULT: no vault folder on this host to fence; agents reach the vault "
+                     "through the engine (the vault's MCP server is still denied)")
+    return lines
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -161,6 +182,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(f"  WARNING  {problem}")
             ok = False
     print(f"  {praetorium_status(shutil.which)}")
+    for line in vault_status():
+        print(f"  {line}")
     if platform == "windows":
         print("  note: no OS sandbox on native Windows. Agents here rely on the separate `legion` account, the permission "
               "rules and the hooks (docs/windows-worker.md)")
@@ -206,6 +229,10 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     worktree = Path(args.worktree).resolve()
     if not (worktree / ".git").exists():
         print(f"cannot start: {worktree} is not a git worktree")
+        return 1
+    reason = launch_problem(spec, worktree)
+    if reason:
+        print(f"cannot start: {reason}")
         return 1
     if (cfg / "PAUSE").exists():
         print("the legion is paused (`legion resume` to continue)")

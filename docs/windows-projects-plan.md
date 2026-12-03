@@ -50,6 +50,25 @@ The sandbox, in detail:
   This is what `srt` automates.
 - **A Hyper-V VM** is the strongest boundary. It needs Windows Pro and a Windows licence for the guest.
 - **Windows 11's agent workspace** (agent accounts) is an Insider preview for Copilot, not something to build on.
+- **NVIDIA OpenShell** (looked at 2026-12-02, v0.1.x) doesn't fill the Windows gap. It runs agents in containers or
+  microVMs with policy enforced outside the agent:
+  - Landlock for files;
+  - a proxy that blocks all network by default and allows it per program;
+  - credentials kept out of the sandbox (the agent gets placeholders, and the real values are added to requests the
+    policy allows);
+  - blocked requests turned into proposed rules that a person approves or rejects.
+
+  It runs on Linux, and on macOS through Docker. On Windows, running through WSL is experimental, and native support
+  is on a separate branch. On Linux it mostly duplicates Claude Code's sandbox, but two parts are stronger than what
+  the Linux worker has:
+  - **credential placeholders:** an agent that can run `gh` can use the legion's GitHub token today;
+  - **per-program network rules:** they would end the "a chained push has no network" problem (Phase 1 findings).
+
+  *A trial on the Linux worker in Phase 3* (owner's decision, 2026-12-02). Questions for the trial:
+  - Does it run Claude Code with hcom, `gh` and `git push` working?
+  - How does the worktree get into the sandbox, and how do commits get out?
+  - What does Docker or Podman cost in the WSL memory cap?
+  - Do subagents stay inside the same policy?
 
 ## Q2. What would a Windows-only setup lose?
 - **The OS sandbox, for every project,** until `srt`'s Windows backend matures or proves itself in a trial.
@@ -176,6 +195,17 @@ How that maps onto the design:
   A failed `verify` sends the task back to `build` once, then on to the owner. Each edge carries its artifacts
   (spec, progress, verdict, evidence). The coordinator walks the graph; the foreman writes specs and makes or
   escalates decisions, but doesn't route.
+- **Landing and releasing: the owner is the release gate** (owner's decision, 2026-12-02).
+  - Work that clears the graph lands on the project's base branch (`develop`).
+  - The foreman then tells the owner what landed and how to try it.
+  - The owner tests `develop`. When it works, the owner approves a release: a pull request from `develop` into the
+    release branch (`main`), tagged once merged.
+  - `main` is what users clone, so it only gets what the owner has tested. The legion never targets it without that
+    approval. Code already enforces that: legion branches and PRs go only to the base branch, the command hook
+    refuses pushes to other branches, and branch protection and the guard workflow catch anything that slips
+    through.
+  - Today the owner merges legion PRs into `develop` too. Later the legion merges its own PR into `develop` once
+    `verify` passes, CI is green and no guardrail label is pending. That rule lives in the driver, with a test.
 - **Placement:** each node instance runs on a worker that matches the project's platform, and `live` also needs the
   desktop lock. So for the pilot, the manager on WSL hands a pilot task to the Windows worker, which runs its
   `test`, `build`, `verify` and `live` agents. Other projects' nodes run on the Linux worker.
@@ -199,7 +229,7 @@ How that maps onto the design:
 | Laptop, Windows, the `legion` account (**Windows worker**) | Loops for `platform = "windows"` projects: build, test, verify. Live checks on the desktop. The `srt` sandbox if its trial passes |
 | Desktop | Your daily machine. Later a spare worker for both platforms |
 | GitHub | Issues and the board, legion PRs to the base branch, the guard, CI, Greptile |
-| You | Answers to escalated decisions (Telegram or the Claude app). Review of live-check reports and PRs. Merges and releases |
+| You | Answers to escalated decisions (Telegram or the Claude app). Review of live-check reports and PRs. Testing what lands on `develop`, and approving each release to `main` |
 
 ## Build list
 **Done:**
@@ -246,6 +276,10 @@ How that maps onto the design:
   - a waiting-for-decision state in the driver;
   - the foreman's written decision rules, including live-check approvals;
   - the decision log.
+- **The release gate:**
+  - the foreman's "ready to test on `develop`" message, listing what landed and how to try it;
+  - a release step that opens the `develop` → `main` pull request only after the owner approves it;
+  - later, the legion merging its own verified PRs into `develop`, gated in the driver.
 - **The agent graph in code:** a graph definition per kind of work, walked by the coordinator; the foreman's
   routing rules move out of its prompt; a `live` loop template.
 - **New for platforms:**
@@ -265,14 +299,16 @@ How that maps onto the design:
 - a self-hosted broker for hcom chat;
 - the scheduled loops (retro, vault, metrics) and the dashboards, including per-node and per-edge numbers, a drawn
   graph, and tag-scoped learned rules;
-- judging the reviewer.
+- judging the reviewer;
+- the OpenShell trial on the Linux worker (see Q1). If it passes, it replaces Claude Code's sandbox there, and the
+  legion's GitHub token moves out of the agents' reach.
 
 ## Phasing
 | When | What |
 |---|---|
 | Phase 2a, before the pilot | **Windows worker groundwork:** the `legion` account and its toolchain; hcom with zellij on native Windows; Claude Code and gh. Rerun the Phase 0 backend checks there (launch, idle event, token count, stop). The `srt` trial. `platform` in `projects.toml`. Driver tweaks: default terminal per platform, no sandbox settings on Windows |
 | Phase 2, pilot | Pilot tasks run on the Windows worker, started by hand. First, tasks with no live check. Then **one agent-driven live check** end to end: auto sign-in, no lock, the plugin installed without admin, the music drive out of reach, the report served to the owner |
-| Phase 3 | The coordinator routes by platform to any worker. The desktop joins as a spare. UI tests in the `test` loop |
+| Phase 3 | The coordinator routes by platform to any worker. The desktop joins as a spare. UI tests in the `test` loop. The OpenShell trial on the Linux worker |
 | Later | A Mac or cloud workers if needed. A Hyper-V VM worker, or Claude Code's own Windows sandbox when it ships. A self-hosted CI runner |
 
 ## Owner decisions needed
@@ -296,6 +332,8 @@ How that maps onto the design:
 - Claude Code sandboxing and environments: https://code.claude.com/docs/en/sandboxing,
   https://code.claude.com/docs/en/sandbox-environments
 - Codex's Windows sandbox: https://jonny-johnson.medium.com/a-deep-dive-into-codex-windows-sandbox-a2489bf4ae91
+- NVIDIA OpenShell: https://docs.nvidia.com/openshell/latest/about/overview, and its support matrix and policy pages
+  under https://docs.nvidia.com/openshell/latest/
 - Copilot coding agent on Windows: https://github.blog/changelog/2026-02-18-use-copilot-coding-agent-with-windows-projects/
 - Windows 11 agent workspace: https://support.microsoft.com/en-us/windows/ai/ai-features/experimental-agentic-features
 - Windows container isolation modes: https://learn.microsoft.com/virtualization/windowscontainers/manage-containers/hyperv-container

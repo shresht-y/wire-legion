@@ -132,8 +132,9 @@ def vault_status(environ=os.environ) -> list[str]:
     if vault:
         lines.append(f"ok       vault guardrail: agents reach {vault} only through `prae`")
     else:
-        lines.append("WARNING  PRAETORIUM_VAULT not set: the vault guardrail has no vault path to fence on this host "
-                     "(the vault's MCP server is still denied)")
+        # Normal everywhere but the hub's Windows, the one place that holds the vault (decided 2026-12-03).
+        lines.append("note     no PRAETORIUM_VAULT: no vault folder on this host to fence; agents reach the vault "
+                     "through the engine (the vault's MCP server is still denied)")
     return lines
 
 

@@ -240,13 +240,15 @@ echo 'export HERDR_SESSION=legion' >> ~/.bashrc     # herdr/hcom commands typed 
 . ~/.bashrc
 ```
 
-Then point the legion at Praetorium's engine (`praetoriumd`), on the hub or over the tailnet. Every agent this host
-launches gets these three variables in its settings:
+Then point the legion at Praetorium's engine (`praetoriumd`). It runs natively on the hub's Windows, with the vault on
+Windows' disk (decided 2026-12-03), and agents everywhere reach it over the tailnet. Every agent this host launches
+gets these variables in its settings:
 - `PRAETORIUM_URL` and `PRAETORIUM_TOKEN`: `prae` sends every command to the engine. Make the token on the hub with
   `praetoriumd token new --label "legion <host>"`. The vault loop won't start without them.
-- `PRAETORIUM_VAULT`: the vault's folder on this host, if it has one. The vault guardrail denies agents every way into
-  it but `prae` (file tools, the vault's MCP server, shell commands naming it), and `prae` reads it directly while the
-  engine is down. Unset, there's no folder to fence.
+- `PRAETORIUM_VAULT`: only on a host that holds the vault, which is the hub's Windows (`windows-worker.md`, step 10).
+  The vault guardrail then denies agents every way into that folder but `prae`, and `prae` reads it directly while
+  the engine is down. A distro doesn't hold the vault, and its agents can't see `C:` at all (automount is off), so
+  leave it unset here.
 
 They go in one file only you can read. The shell and the herdr service (step 8) both load it, so `legion spawn` sees
 them wherever it runs. The token also ends up in each task's `settings.json`, which the driver writes owner-only and
@@ -254,14 +256,14 @@ lists in that task folder's `.gitignore`.
 ```bash
 mkdir -p ~/.config/legion ~/.config/systemd/user/herdr.service.d
 install -m 600 /dev/null ~/.config/legion/praetorium.env
-printf '%s\n' 'PRAETORIUM_URL=http://127.0.0.1:7341' 'PRAETORIUM_TOKEN=<the token>' \
-  'PRAETORIUM_VAULT=/home/legion/vault' > ~/.config/legion/praetorium.env    # the full path: systemd has no ~
+printf '%s\n' 'PRAETORIUM_URL=http://legion-laptop:7341' 'PRAETORIUM_TOKEN=<the token>' \
+  > ~/.config/legion/praetorium.env
 echo 'set -a; . ~/.config/legion/praetorium.env; set +a' >> ~/.bashrc
 printf '[Service]\nEnvironmentFile=%%h/.config/legion/praetorium.env\n' \
   > ~/.config/systemd/user/herdr.service.d/praetorium.conf
 systemctl --user daemon-reload && systemctl --user restart herdr
 . ~/.bashrc
-legion doctor        # shows the engine and the fenced vault folder
+legion doctor        # shows the engine
 ```
 
 ## 10. Check it works

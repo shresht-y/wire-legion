@@ -233,7 +233,7 @@ def test_the_settings_file_holds_the_token_so_it_stays_out_of_git(home):
 
 
 def test_doctor_says_how_agents_reach_the_vault():
-    assert [line.split()[0] for line in vault_status({})] == ["WARNING", "WARNING"]
+    assert [line.split()[0] for line in vault_status({})] == ["WARNING", "note"]
     lines = vault_status({**ENGINE, "PRAETORIUM_VAULT": "/srv/vault"})
     assert lines[0].startswith("ok") and "t0ken" not in lines[0]
     assert lines[1] == "ok       vault guardrail: agents reach /srv/vault only through `prae`"

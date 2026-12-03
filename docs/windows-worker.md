@@ -95,6 +95,15 @@ Then:
 4. In a new terminal, `legion doctor`. It checks for Git Bash, zellij and hcom's zellij preset, and notes that there
    is no OS sandbox.
 5. Clone each Windows project: `gh repo clone <owner/repo> ~/legion/repos/<name>`.
+6. Point it at Praetorium's engine (`host-setup.md`, step 9), as user variables of the `legion` account:
+   ```powershell
+   [Environment]::SetEnvironmentVariable("PRAETORIUM_URL", "http://legion-laptop:7341", "User")
+   [Environment]::SetEnvironmentVariable("PRAETORIUM_TOKEN", "<the token>", "User")
+   ```
+   **On the hub,** where the engine and the vault live on this Windows, also shut the account out of the vault
+   folder. From your own admin account: `icacls <vault folder> /deny "legion:(OI)(CI)F"`. Then, as `legion`, set
+   `PRAETORIUM_VAULT` to that folder, so the vault guardrail names it in its messages. Windows itself denies the
+   files, whichever agent asks; the hook is the second layer.
 
 ## 11. Scheduled deploy
 As `legion`, register the Task Scheduler twin of the hub's timer: every 3 hours, and at sign-in.

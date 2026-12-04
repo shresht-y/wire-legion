@@ -46,7 +46,7 @@ class FakeHcom:
         if cmd[0] == "herdr":
             key = f"herdr_{cmd[2]}"
         elif cmd[1] == "events":
-            key = "wait" if "--idle" in cmd else "sessions" if "--agent" in cmd else "latest"
+            key = "wait" if "--wait" in cmd else "sessions" if "--agent" in cmd else "latest"
         answer = self.answers.get(key, (0, ""))
         if isinstance(answer, list):  # one answer per call, in order
             answer = answer.pop(0)
@@ -56,7 +56,7 @@ class FakeHcom:
         return subprocess.CompletedProcess(cmd, code, stdout=out, stderr="")
 
     def call(self, sub):
-        return next(c for c in self.calls if c[1] == sub and (sub != "events" or "--agent" in c or "--idle" in c))
+        return next(c for c in self.calls if c[1] == sub and (sub != "events" or "--agent" in c))
 
 
 @pytest.fixture
@@ -82,6 +82,15 @@ def test_start_reads_name_from_names_and_remembers_latest_event(fake):
     assert hcom_calls.index("events") < hcom_calls.index("claude")  # baseline is taken before the launch
 
 
+def test_start_passes_the_tasks_settings_and_only_its_mcp_servers(fake):
+    f = fake(launch=(0, json.dumps(LAUNCH)), latest=(0, ""))
+    start(HcomBackend())
+    cmd = f.call("claude")
+    at = cmd.index("--settings")
+    assert cmd[at:at + 5] == ["--settings", str(Path("/s.json")), "--mcp-config", str(Path("/mcp.json")),
+                              "--strict-mcp-config"]
+
+
 def test_start_with_empty_history_uses_zero(fake):
     fake(launch=(0, json.dumps(LAUNCH)), latest=(0, ""))
     assert start(HcomBackend()).extra["after_id"] == 0
@@ -101,9 +110,27 @@ def test_wait_skips_start_events_and_history_before_launch(fake, tmp_path):
     f = fake(wait=(0, json.dumps(IDLE_EVENT)))
     assert backend(tmp_path).wait(AgentHandle("vela", {"after_id": 22}), 600) == WaitResult.IDLE
     cmd = f.call("events")
-    assert cmd[cmd.index("--idle") + 1] == "vela"
-    assert cmd[cmd.index("--sql") + 1] == "id > 22 AND json_extract(data, '$.context') != 'start'"
+    assert cmd[cmd.index("--agent") + 1] == "vela"
+    assert cmd[cmd.index("--sql") + 1] == (
+        "id > 22 AND ((type = 'status' AND json_extract(data, '$.status') = 'listening' "
+        "AND json_extract(data, '$.context') != 'start') "
+        "OR (type = 'life' AND json_extract(data, '$.action') = 'launch_blocked'))")
     assert cmd[cmd.index("--wait") + 1] == "600"
+
+
+# hcom 0.7.31, captured on the hub (Task 2f gate): Claude Code stopped at its folder-trust prompt.
+LAUNCH_BLOCKED = {"data": {"action": "launch_blocked", "batch_id": "6bac5c3b", "by": "user",
+                           "context": "launch_blocked", "detail": "launch blocked: screen settled but the hcom plugin "
+                           "never connected; run `hcom term vela`", "reason": "screen_settled_not_ready",
+                           "status": "blocked"}, "id": 23, "instance": "vela", "ts": "2026-11-23T19:20:57",
+                  "type": "life"}
+
+
+def test_g4_a_blocked_launch_ends_the_wait_at_once(fake, tmp_path):
+    """Task 2f gate, G4: hcom reports `launch_blocked` within seconds; the driver used to wait out the timeout."""
+    f = fake(wait=(0, json.dumps(LAUNCH_BLOCKED)))
+    assert backend(tmp_path).wait(AgentHandle("vela", {"after_id": 22}), 900) == WaitResult.BLOCKED
+    assert len([c for c in f.calls if "--wait" in c]) == 1 and not [c for c in f.calls if c[1] == "term"]
 
 
 @pytest.mark.parametrize("code", [0, 1])
@@ -246,7 +273,7 @@ def test_wait_keeps_waiting_while_a_subagent_runs(fake, tmp_path):
 
     f = fake(wait=[idle(50), subagent_finishes_then_idle])
     assert backend(tmp_path).wait(AgentHandle("vela", {"after_id": 22}), 600) == WaitResult.IDLE
-    waits = [c for c in f.calls if "--idle" in c]
+    waits = [c for c in f.calls if "--wait" in c]
     assert len(waits) == 2
     assert waits[1][waits[1].index("--sql") + 1].startswith("id > 50 ")
 
@@ -263,7 +290,7 @@ def test_background_shell_commands_get_a_grace_period(fake, tmp_path):
     f = fake(wait=[idle(50), (1, '{"timed_out":true}')])
     b = HcomBackend(claude_dir=tmp_path, shell_task_grace_s=60, clock=Clock())
     assert b.wait(AgentHandle("vela", {"after_id": 0}), 600) == WaitResult.IDLE
-    second = [c for c in f.calls if "--idle" in c][1]
+    second = [c for c in f.calls if "--wait" in c][1]
     assert second[second.index("--wait") + 1] == "60"
 
 
@@ -277,7 +304,7 @@ def test_a_finished_shell_command_wakes_the_agent_within_the_grace(fake, tmp_pat
     f = fake(wait=[idle(50), shell_finishes_then_idle])
     b = HcomBackend(claude_dir=tmp_path, shell_task_grace_s=60, clock=Clock())
     assert b.wait(AgentHandle("vela", {"after_id": 0}), 600) == WaitResult.IDLE
-    assert len([c for c in f.calls if "--idle" in c]) == 2
+    assert len([c for c in f.calls if "--wait" in c]) == 2
 
 
 def test_overall_timeout_still_wins_over_the_shell_grace(fake, tmp_path):
@@ -291,7 +318,7 @@ def test_overall_timeout_still_wins_over_the_shell_grace(fake, tmp_path):
     f = fake(wait=[idle(50), time_runs_out])
     b = HcomBackend(claude_dir=tmp_path, shell_task_grace_s=600, clock=clock)
     assert b.wait(AgentHandle("vela", {"after_id": 0}), 30) == WaitResult.TIMEOUT
-    second = [c for c in f.calls if "--idle" in c][1]
+    second = [c for c in f.calls if "--wait" in c][1]
     assert second[second.index("--wait") + 1] == "30"
 
 

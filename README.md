@@ -19,8 +19,9 @@ Every night the retro loop proposes small, evidence-backed changes to the agents
 - **Self-improvement by delta, gated by evidence.** Learned rules carry ids and helped/misled counts;
   retro may only add, edit or retire rules, never rewrite a playbook.
 - **Guardrails travel with every agent.** A per-task Claude Code settings file (deny rules, hooks,
-  OS sandbox on Linux) is passed with `--settings` to each launch. Agents reach the knowledge vault only through
-  Praetorium's `prae`, which checks and records every write.
+  OS sandbox on Linux) is passed with `--settings` to each launch, with an MCP config that is the agent's only one
+  (`--strict-mcp-config`). Agents reach the knowledge vault only through Praetorium (its MCP tools, or `prae`),
+  which checks and records every write.
 - **Machines are interchangeable.** All state lives in git and GitHub, so the legion can pause on one host
   and resume on another.
 

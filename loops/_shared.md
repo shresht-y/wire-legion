@@ -12,7 +12,7 @@ Do one focused step of work, leave clear notes, and end your turn.
   append a short entry: what you did, what you learned, what the next iteration should do first.
   Never rewrite or delete earlier entries.
 - `checks.log`: the driver's results from running the spec's checks after the last iteration.
-- `status.json`: **write this last, every turn**, exactly in this shape:
+- `status.json`: **write this last, every turn**, with the Write tool (a shell heredoc may be denied), exactly in this shape:
 
 ```json
 {
@@ -39,11 +39,14 @@ Do one focused step of work, leave clear notes, and end your turn.
   only a push on its own gets network outside the sandbox.
 - Push only your `legion/<issue>` branch. Never push to the base branch, main or any other branch, force-push,
   merge pull requests, or change repository settings.
-- The knowledge vault (Obsidian) is reached only through Praetorium: `prae search "<words>"` finds bullets and
-  `prae read "<note>"` reads a note, or `"<note>#<heading>"` one section. A spec `context` entry starting `vault:`
-  names a note to read this way. Opening the vault's files any other way is denied.
+- The knowledge vault (Obsidian) is reached only through Praetorium: its MCP tool `mcp__praetorium__search` finds
+  bullets and `mcp__praetorium__read` reads a note, or `<note>#<heading>` one section (on the command line:
+  `prae search "<words>"`, `prae read "<note>"`). A spec `context` entry starting `vault:` names a note to read
+  this way. Opening the vault's files any other way is denied.
 - If a tool call is denied, do not try to work around it. Record it and choose `stuck` if it blocks you.
 - Messages (hcom): message `@foreman` only when you are done, stuck, or have a question the spec can't answer.
+  Put no backtick in an `hcom send` command, not even quoted: one keeps the command inside the sandbox, where it
+  fails. Write code names plainly or in 'single quotes'.
   Look at another agent's work (`hcom transcript <name>`) only when the spec names it as a dependency.
 
 ## Learned rules

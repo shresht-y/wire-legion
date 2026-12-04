@@ -130,7 +130,7 @@ def vault_status(environ=os.environ) -> list[str]:
     else:
         lines.append("WARNING  PRAETORIUM_URL not set: agents here can't use the engine, and the vault loop won't start")
     if vault:
-        lines.append(f"ok       vault guardrail: agents reach {vault} only through `prae`")
+        lines.append(f"ok       vault guardrail: agents reach {vault} only through Praetorium")
     else:
         # Normal everywhere but the hub's Windows, the one place that holds the vault (decided 2026-12-03).
         lines.append("note     no PRAETORIUM_VAULT: no vault folder on this host to fence; agents reach the vault "

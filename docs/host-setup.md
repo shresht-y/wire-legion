@@ -7,8 +7,8 @@ The same steps work on both hosts:
 |---|---|---|
 | `.wslconfig` | `memory=12GB`, `processors=4`, `vmIdleTimeout=-1` | `memory=16GB` of 31; `vmIdleTimeout=-1` only before a trip |
 | Loops at once | 1–2 | 2–3 |
-| Tailscale | inside the distro, `legion-laptop` | **on Windows**, `legion-desktop` (the distro goes out through Windows) |
-| sshd port inside the distro | 22 | 22, reached through WSL's localhost forwarding |
+| Tailscale | **on Windows**, `legion-laptop` (Praetorium's engine runs there) | **on Windows**, `legion-desktop` |
+| SSH to the distro | port 2222 (Windows' `tailscale serve` forwards it), always | port 2222, only before a trip |
 | Keepalive task (step 4) | enabled | registered **disabled**; enabled only before a trip |
 
 The desktop is your everyday machine. You write Wire Legion's code there (see [development.md](development.md)), and its distro runs the legion only when you lend it or travel. See [Before a trip](#before-a-trip-desktop).
@@ -159,17 +159,12 @@ sudo systemctl enable --now ssh
 
 ## 6. Tailscale (private network, free)
 
-**Laptop: Tailscale inside the distro.** The distro becomes its own tailnet machine, `legion-laptop`; laptop Windows doesn't need Tailscale.
-```bash
-curl -fsSL https://tailscale.com/install.sh | sh
-sudo tailscale up --hostname legion-laptop
-```
-
-**Desktop: Tailscale on Windows** (`winget install Tailscale.Tailscale`, sign in, then `tailscale set --hostname legion-desktop`).
-- **Why Windows:** the desktop is also the dev machine, so Windows itself needs the tailnet, and [Tailscale says not to run it on Windows and inside WSL 2 together](https://tailscale.com/kb/1295/install-windows-wsl2).
-- **The distro's outbound traffic** (a worker calling the laptop) goes through Windows' Tailscale via WSL's NAT. Name lookups work too: WSL's DNS tunnelling passes MagicDNS names such as `legion-laptop` through (verified 2026-11-23).
-- **Inbound** (your phone on a trip): `tailscale serve --bg --tcp 2222 tcp://localhost:22` on Windows forwards the tailnet's port 2222 to WSL's localhost forwarding, and from there to the distro's sshd. In Termius, use port 2222. SSH works, mosh doesn't (UDP isn't forwarded).
-- The distro still has the Tailscale package (`tailscaled` disabled) as a fallback.
+**Tailscale on Windows, on both hosts** (`winget install Tailscale.Tailscale`, sign in, then `tailscale set --hostname legion-laptop`, or `legion-desktop`).
+- **Why Windows:** on the laptop, Praetorium's engine runs natively on Windows, with the vault (decided 2026-12-03); the desktop is also the dev machine. Both need Windows itself on the tailnet, and [Tailscale says not to run it on Windows and inside WSL 2 together](https://tailscale.com/kb/1295/install-windows-wsl2).
+- **The distro's outbound traffic** (an agent calling the engine, a worker calling the laptop) goes through Windows' Tailscale via WSL's NAT. Name lookups work too: WSL's DNS tunnelling passes MagicDNS names such as `legion-laptop` through (verified 2026-11-23; on the laptop, 2026-12-03).
+- **Inbound SSH to the distro:** `tailscale serve --bg --tcp 2222 tcp://localhost:22` on Windows forwards the tailnet's port 2222 to WSL's localhost forwarding, and from there to the distro's sshd: `ssh -p 2222 legion@legion-laptop`, and port 2222 in Termius. SSH works, mosh doesn't (UDP isn't forwarded). On the laptop it stays on; on the desktop, only for a trip. The name's port 22 is Windows' own.
+- **Moving a host's Tailscale from the distro to Windows** (the laptop, 2026-12-03): Windows joins as a new machine (`legion-laptop-windows`) while the distro holds the name. Run `sudo tailscale logout` and `sudo systemctl disable --now tailscaled` in the distro, remove its machine in the admin console, then `tailscale set --hostname legion-laptop` on Windows. Clients that knew `legion-laptop` on port 22 hold the distro's key under that name: remove it (`ssh-keygen -R legion-laptop`), and check the fingerprint on the first connection to port 2222.
+- The distro keeps the Tailscale package (`tailscaled` disabled) as a fallback.
 
 On both, turn on **Disable key expiry** for the machine in the Tailscale admin console (Machines → ⋯). Keys otherwise expire after 180 days, even on a machine that's always online.
 
@@ -179,7 +174,7 @@ Two desktop designs were dropped on 2026-11-23:
 
 Never open the router to it, and never use Tailscale Funnel. Nothing should be reachable from the public internet.
 
-**Phone:** Tailscale app plus **Termius**. Add the host using its tailnet name, user `legion`, your key, and mosh turned on.
+**Phone:** Tailscale app plus **Termius**. Add the host using its tailnet name, port 2222, user `legion` and your key.
 
 ## 7. Agent tools (legion)
 
@@ -266,13 +261,27 @@ systemctl --user daemon-reload && systemctl --user restart herdr
 legion doctor        # shows the engine
 ```
 
+**Trust each repository once.** Claude Code asks whether to trust a folder the first time it starts in one, and an
+agent can't answer: the launch stops there, and hcom reports it blocked. A loop's worktree inherits its clone's
+answer, so trust each clone in `~/legion/repos/` once per host (`legion onboard` lists it): run `claude` there,
+choose "Yes, I trust this folder", and exit. Trusting the parent folder doesn't carry over.
+
+The vault loop needs no clone of a project: it works in its own workspace repository, which holds only its notes.
+Make it once, and trust it the same way:
+```bash
+git init -q -b main ~/legion/repos/vault-loop
+git -C ~/legion/repos/vault-loop commit -q --allow-empty -m "vault loop workspace"
+cd ~/legion/repos/vault-loop && claude     # "Yes, I trust this folder", then /exit
+```
+Each vault task gets a linked worktree of it, under `~/legion/worktrees/vault-loop/`.
+
 ## 10. Check it works
 
 From your desktop or phone, over Tailscale:
 ```bash
-ssh legion@legion-laptop                       # or legion@legion-desktop
+ssh -p 2222 legion@legion-laptop               # or legion-desktop, before a trip
 herdr session attach legion                    # Ctrl+b q detaches
-herdr --remote legion-laptop --session legion  # from a desktop with herdr installed
+herdr --remote legion-laptop --session legion  # from a desktop with herdr installed. VERIFY through port 2222
 ```
 Inside the distro:
 ```bash

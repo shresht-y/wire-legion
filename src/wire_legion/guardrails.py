@@ -1,12 +1,13 @@
 """Render the per-task Claude Code settings file that every legionnaire is launched with (`--settings`).
 
-The base rules live in guardrails/legion-settings.base.json. Per task we add:
+The base rules live in guardrails/legion-settings.base.json. Next to the settings goes the task's MCP config
+(`mcp.json`), passed with `--strict-mcp-config` (`claude_launch_args`). Per task we add:
 - deny rules for the spec's protected paths and the loop's own control files, as absolute paths,
 - allow rules for the spec's check commands,
 - PreToolUse hooks (command checks, vault access, tool-call cap) with absolute paths,
 - a status-line command that records the plan's usage-limit windows for the driver,
-- Praetorium's environment (agent identity, and the engine's address and token from this host) plus `prae` allow
-  rules, and the vault guardrail: the vault is reached only through `prae`,
+- Praetorium's environment (agent identity, and the engine's address and token from this host), its MCP tools and
+  `prae` allow rules, and the vault guardrail: the vault is reached only through Praetorium,
 - the OS sandbox on Linux, with no way for the agent to switch it off for a command.
 """
 
@@ -38,6 +39,17 @@ PRAETORIUM_WRITERS = ("vault",)
 # Taken from the host that launches the agent. The token stays out of git: see write_settings.
 PRAETORIUM_HOST_VARS = ("PRAETORIUM_URL", "PRAETORIUM_TOKEN", "PRAETORIUM_VAULT")
 VAULT_MCP_SERVERS = ("vault",)  # the Obsidian vault's own MCP server, which edits files directly
+# Praetorium's MCP tools, from the engine's `/mcp` (one per `prae` command). Agents write through them: a tool call
+# is no shell command, so text holding backticks reaches the engine intact, while a `prae` command holding one stays
+# inside the Linux sandbox, with no network (Task 2f gate, G6). Everyone reads; the vault loop also writes. Every
+# other tool is denied, which hides it; one Praetorium adds later is in neither list, so it would wait for a
+# permission answer no legionnaire can give, and the loop ends blocked until it is listed here.
+PRAETORIUM_MCP_SERVER = "praetorium"
+PRAETORIUM_MCP_READS = ("search", "read", "neighbors", "backlinks")
+PRAETORIUM_MCP_WRITES = ("append", "supersede", "create")
+PRAETORIUM_MCP_TOOLS = (*PRAETORIUM_MCP_READS, *PRAETORIUM_MCP_WRITES, "set-props", "draft", "write", "rename",
+                        "lease", "renew", "release", "leases", "versions", "events")
+MCP_CONFIG_NAME = "mcp.json"
 VAULT_HOOK_MATCHER = "|".join(["Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep", "LS", "Bash",
                                "PowerShell", *(f"mcp__{server}__.*" for server in VAULT_MCP_SERVERS)])
 
@@ -81,6 +93,45 @@ def launch_problem(spec: TaskSpec, worktree: Path, environ: Mapping[str, str] | 
     return None
 
 
+def praetorium_tools(spec: TaskSpec) -> tuple[str, ...]:
+    """The Praetorium MCP tools this loop may call."""
+    return PRAETORIUM_MCP_READS + (PRAETORIUM_MCP_WRITES if spec.loop in PRAETORIUM_WRITERS else ())
+
+
+def render_mcp_config(environ: Mapping[str, str] | None = None) -> dict:
+    """The task's MCP servers: Praetorium's engine over HTTP, when this host has one (`PRAETORIUM_URL`).
+
+    Launched with `--strict-mcp-config`, an agent gets these servers and none of the host's own (the vault's
+    file-editing server among them). The headers are `${VAR}` references that Claude Code fills from the settings'
+    env, so this file holds no token.
+    """
+    environ = os.environ if environ is None else environ
+    url = environ.get("PRAETORIUM_URL", "").strip().rstrip("/")
+    servers: dict[str, dict] = {}
+    if url:
+        servers[PRAETORIUM_MCP_SERVER] = {
+            "type": "http",
+            "url": f"{url}/mcp",
+            "headers": {
+                "Authorization": "Bearer ${PRAETORIUM_TOKEN}",
+                "X-Praetorium-Agent": "${PRAETORIUM_AGENT}",
+                "X-Praetorium-Role": "${PRAETORIUM_ROLE:-}",
+                "X-Praetorium-Session": "${PRAETORIUM_SESSION:-}",
+            },
+        }
+    return {"mcpServers": servers}
+
+
+def mcp_config_path(settings_path: Path) -> Path:
+    return settings_path.with_name(MCP_CONFIG_NAME)
+
+
+def claude_launch_args(settings_path: Path) -> list[str]:
+    """Claude Code's arguments for a task: its settings, and its MCP config as the only MCP servers."""
+    return ["--settings", str(settings_path), "--mcp-config", str(mcp_config_path(settings_path)),
+            "--strict-mcp-config"]
+
+
 def abs_rule_path(path: Path | str) -> str:
     """Claude Code permission rules write absolute paths with a leading `//` (`//c/...` on Windows)."""
     text = str(path)
@@ -119,6 +170,8 @@ def render_settings(
     for name in READ_ONLY_CONTROL_FILES:
         perms["deny"].append(f"Edit({wt}/{CONTROL_DIR}/{name})")
     perms["deny"].append(f"Edit({abs_rule_path(settings_path)})")
+    # The MCP config too: a server added there would run its command, outside the sandbox, at the next launch.
+    perms["deny"].append(f"Edit({abs_rule_path(mcp_config_path(settings_path))})")
     perms["deny"].append(f"Edit({abs_rule_path(guardrails_dir())}/**)")
 
     for check in spec.checks:
@@ -127,6 +180,9 @@ def render_settings(
     base["env"] = {**base.get("env", {}), **praetorium_env(spec, environ)}
     commands = PRAETORIUM_READS + (PRAETORIUM_WRITES if spec.loop in PRAETORIUM_WRITERS else ())
     perms["allow"] += [f"Bash({command}*)" for command in commands]
+    tools = praetorium_tools(spec)
+    perms["allow"] += [f"mcp__{PRAETORIUM_MCP_SERVER}__{tool}" for tool in tools]
+    perms["deny"] += [f"mcp__{PRAETORIUM_MCP_SERVER}__{tool}" for tool in PRAETORIUM_MCP_TOOLS if tool not in tools]
     vaults = vault_paths(environ)
     # The vault guardrail hook below is the full check; these rules stop the plain cases even if it can't run.
     perms["deny"] += [f"mcp__{server}" for server in VAULT_MCP_SERVERS]
@@ -179,15 +235,20 @@ def unsandboxed_commands(allow_rules: list[str]) -> list[str]:
 
 
 def write_settings(spec: TaskSpec, worktree: Path, settings_path: Path, **kwargs) -> Path:
-    """Write the settings. They hold the engine's token, so the file is the owner's alone (on POSIX) and stays out
-    of the config repo's git: its folder's .gitignore lists it."""
+    """Write the settings, and the MCP config next to them. The settings hold the engine's token, so the file is
+    the owner's alone (on POSIX) and stays out of the config repo's git: its folder's .gitignore lists both files,
+    which are rendered for this host."""
     settings = render_settings(spec, worktree, settings_path, **kwargs)
+    mcp_config = render_mcp_config(kwargs.get("environ"))
     settings_path.parent.mkdir(parents=True, exist_ok=True)
+    mcp_path = mcp_config_path(settings_path)
     ignore = settings_path.parent / ".gitignore"
     listed = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
-    if settings_path.name not in listed:
+    missing = [name for name in (settings_path.name, mcp_path.name) if name not in listed]
+    if missing:
         with ignore.open("a", encoding="utf-8") as f:
-            f.write(f"{settings_path.name}\n")
+            f.writelines(f"{name}\n" for name in missing)
+    mcp_path.write_text(json.dumps(mcp_config, indent=2), encoding="utf-8")
     fd = os.open(settings_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps(settings, indent=2))

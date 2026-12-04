@@ -2,12 +2,14 @@
 .SYNOPSIS
   Deploy pushed Wire Legion code to a legion host: pause, wait for running iterations, pull, resume.
 .EXAMPLE
-  .\scripts\deploy.ps1                       # origin/main to legion-laptop
+  .\scripts\deploy.ps1                       # origin/main to legion-laptop (the distro, through port 2222)
   .\scripts\deploy.ps1 -Ref my-branch        # try a pushed branch on purpose, between tasks
   .\scripts\deploy.ps1 -DesktopDistro        # the desktop's own legion distro (when lent or before a trip)
 #>
 param(
     [string]$Target = "legion-laptop",
+    # The distro's sshd, as Windows' `tailscale serve` forwards it: the tailnet name's port 22 is Windows' own.
+    [int]$Port = 2222,
     [string]$Ref = "main",
     [int]$WaitMinutes = 45,
     [switch]$DesktopDistro
@@ -31,6 +33,6 @@ $remoteCmd = "sed -e '1s/^\xEF\xBB\xBF//' -e 's/\r`$//' | bash -s -- $Ref $WaitM
 if ($DesktopDistro) {
     $script | wsl -d legion -- bash -c $remoteCmd
 } else {
-    $script | ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "legion@$Target" $remoteCmd
+    $script | ssh -p $Port -o BatchMode=yes -o StrictHostKeyChecking=accept-new "legion@$Target" $remoteCmd
 }
 exit $LASTEXITCODE

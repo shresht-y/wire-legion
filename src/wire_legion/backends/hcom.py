@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from wire_legion.backends import AgentHandle, WaitResult
+from wire_legion.guardrails import claude_launch_args
 from wire_legion.backends._proc import USAGE_LIMIT_PATTERN, BackendError, parse_json, run
 from wire_legion.backends.herdr import DEFAULT_SESSION, ensure_workspace, herdr_env
 
@@ -59,7 +60,7 @@ class HcomBackend:
             "--dir", str(workdir),
             "--json",
             "--hcom-prompt", prompt,
-            "--settings", str(settings_path),
+            *claude_launch_args(settings_path),
             *self.claude_args,
         ]
         data = parse_json(run(cmd, env=self.env).stdout)
@@ -89,6 +90,8 @@ class HcomBackend:
             if shell_only_since is not None:
                 limit = min(limit, shell_only_since + self.shell_task_grace_s - now)
             event = self._next_idle(agent, after_id, max(1, math.ceil(limit)))
+            if event is not None and event.get("type") == "life":
+                return WaitResult.BLOCKED  # the launch never got going (a trust prompt, say): no idle will come
             if event is None:
                 if shell_only_since is not None and self.clock() < deadline:
                     return self._idle(agent)  # the grace ran out; only background shell commands are left
@@ -105,10 +108,14 @@ class HcomBackend:
             after_id = max(after_id, int(event.get("id", after_id)))
 
     def _next_idle(self, agent: AgentHandle, after_id: int, wait_s: int) -> dict | None:
-        # `--idle` matches history, including the `listening` event with context "start" that every agent
-        # emits right after launch, before it has read its prompt. Only a later `listening` counts.
-        where = f"id > {after_id} AND json_extract(data, '$.context') != 'start'"
-        proc = run(["hcom", "events", "--idle", agent.name, "--sql", where, "--wait", str(wait_s)],
+        """The agent's next idle (`listening`) event, or its `launch_blocked` life event: hcom reports that within
+        seconds when Claude Code stops at a prompt before the agent connects (folder trust, say), and no idle would
+        ever follow (Task 2f gate, G4). `listening` matches history too, including the one with context "start"
+        that every agent emits right after launch, before it has read its prompt. Only a later one counts."""
+        where = (f"id > {after_id} AND ((type = 'status' AND json_extract(data, '$.status') = 'listening' "
+                 "AND json_extract(data, '$.context') != 'start') "
+                 "OR (type = 'life' AND json_extract(data, '$.action') = 'launch_blocked'))")
+        proc = run(["hcom", "events", "--agent", agent.name, "--sql", where, "--wait", str(wait_s)],
                    timeout=wait_s + 30, check=False, env=self.env)
         event = _first_json_line(proc.stdout)
         if isinstance(event, dict) and event.get("timed_out"):

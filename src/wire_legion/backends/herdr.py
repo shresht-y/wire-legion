@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from wire_legion.backends import AgentHandle, WaitResult
+from wire_legion.guardrails import claude_launch_args
 from wire_legion.backends._proc import USAGE_LIMIT_PATTERN, BackendError, parse_json, run
 
 # The herdr session `herdr.service` runs (docs/host-setup.md, step 8). herdr clients reach a session's server
@@ -61,7 +62,7 @@ class HerdrBackend:
         except (KeyError, TypeError) as exc:
             raise BackendError(f"herdr tab create returned no pane: {tab}") from exc
         run(["herdr", "agent", "start", name, "--kind", "claude", "--pane", pane, "--",
-             "--settings", str(settings_path), *self.claude_args], env=self.env)
+             *claude_launch_args(settings_path), *self.claude_args], env=self.env)
         run(["herdr", "agent", "prompt", name, prompt], env=self.env)
         return AgentHandle(name=name, extra={"pane": pane})
 

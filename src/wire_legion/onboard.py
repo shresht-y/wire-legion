@@ -670,6 +670,10 @@ def build_plan(gh: Gh, cfg: Path, slug: str, checks_override: list[str] | None =
         Step("you", f"add {slug} to the PR review bot (Greptile: app.greptile.com > Repositories), "
                     "unless it already covers all repos"),
         Step("you", f"on each {platform} worker: gh repo clone {slug} ~/legion/repos/{name}"),
+        # Claude Code asks once per repository whether to trust it; a loop's worktree inherits its clone's answer,
+        # but an agent can't answer the prompt itself, and the launch is blocked (Task 2f gate, G5).
+        Step("you", f"on each {platform} worker: run claude once in ~/legion/repos/{name}, choose "
+                    "\"Yes, I trust this folder\", then exit"),
     ]
     return Plan(name=name, entry=entry, entry_text=entry_text, new_entry=not existing, steps=steps, blocked=blocked)
 

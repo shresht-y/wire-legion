@@ -12,7 +12,9 @@ import pytest
 
 from wire_legion.cli import main as legion
 from wire_legion.cli import vault_status
-from wire_legion.guardrails import VAULT_HOOK_MATCHER, launch_problem, render_settings, write_settings
+from wire_legion.guardrails import (PRAETORIUM_MCP_READS, PRAETORIUM_MCP_TOOLS, PRAETORIUM_MCP_WRITES,
+                                    VAULT_HOOK_MATCHER, abs_rule_path, claude_launch_args, launch_problem,
+                                    render_mcp_config, render_settings, write_settings)
 from wire_legion.paths import guardrails_dir
 from wire_legion.spec import TaskSpec
 
@@ -227,14 +229,63 @@ def test_the_settings_file_holds_the_token_so_it_stays_out_of_git(home):
         write_settings(make_spec(), home / "wt", path, python="python3", platform="linux",
                        environ={**ENGINE, "PRAETORIUM_VAULT": str(home / "Notes" / "DevVault")})
     assert json.loads(path.read_text(encoding="utf-8"))["env"]["PRAETORIUM_TOKEN"] == "t0ken"
-    assert (path.parent / ".gitignore").read_text(encoding="utf-8").splitlines() == ["settings.json"]
+    assert (path.parent / ".gitignore").read_text(encoding="utf-8").splitlines() == ["settings.json", "mcp.json"]
     if os.name == "posix":
         assert path.stat().st_mode & 0o777 == 0o600
+    mcp = (path.parent / "mcp.json").read_text(encoding="utf-8")
+    assert "t0ken" not in mcp and "${PRAETORIUM_TOKEN}" in mcp
+
+
+# --- Praetorium's MCP tools (Task 2f gate, G6) ----------------------------------------------------------------------
+def test_the_mcp_config_reaches_the_engine_with_headers_filled_from_the_settings_env():
+    config = render_mcp_config({**ENGINE, "PRAETORIUM_URL": "http://hub:7341/"})
+    server = config["mcpServers"]["praetorium"]
+    assert server["type"] == "http" and server["url"] == "http://hub:7341/mcp"
+    assert server["headers"] == {
+        "Authorization": "Bearer ${PRAETORIUM_TOKEN}",
+        "X-Praetorium-Agent": "${PRAETORIUM_AGENT}",
+        "X-Praetorium-Role": "${PRAETORIUM_ROLE:-}",
+        "X-Praetorium-Session": "${PRAETORIUM_SESSION:-}",
+    }
+    assert "t0ken" not in json.dumps(config)
+    assert render_mcp_config({}) == {"mcpServers": {}}  # no engine on this host: no MCP servers at all
+
+
+def test_agents_cannot_edit_their_mcp_config(home):
+    settings = render_settings(make_spec(), home / "wt", home / "task" / "settings.json", python="python3",
+                               platform="linux", environ=ENGINE)
+    assert f"Edit({abs_rule_path(home / 'task' / 'mcp.json')})" in settings["permissions"]["deny"]
+
+
+def test_every_launch_uses_only_the_tasks_mcp_servers(tmp_path):
+    args = claude_launch_args(tmp_path / "settings.json")
+    assert args == ["--settings", str(tmp_path / "settings.json"), "--mcp-config", str(tmp_path / "mcp.json"),
+                    "--strict-mcp-config"]
+
+
+@pytest.mark.parametrize("loop", ["build", "test", "research", "retro", "vault"])
+def test_each_loop_gets_its_praetorium_tools_and_every_other_one_is_denied(home, loop):
+    settings = render_settings(make_spec(loop), home / "wt", home / "s.json", python="python3", platform="linux",
+                               environ=ENGINE)
+    allowed = {r.removeprefix("mcp__praetorium__") for r in settings["permissions"]["allow"]
+               if r.startswith("mcp__praetorium__")}
+    denied = {r.removeprefix("mcp__praetorium__") for r in settings["permissions"]["deny"]
+              if r.startswith("mcp__praetorium__")}
+    expected = set(PRAETORIUM_MCP_READS) | (set(PRAETORIUM_MCP_WRITES) if loop == "vault" else set())
+    assert allowed == expected
+    assert denied == set(PRAETORIUM_MCP_TOOLS) - expected and not allowed & denied
+    assert {"write", "rename", "set-props", "lease"} <= denied  # nobody rewrites sections or moves notes
+
+
+def test_the_tool_list_matches_praetoriums_commands():
+    """Praetorium's 17 tools as of Task 2f, one per `prae` command. A tool missing here would be neither allowed nor
+    denied: it would wait for a permission answer no legionnaire can give."""
+    assert len(PRAETORIUM_MCP_TOOLS) == len(set(PRAETORIUM_MCP_TOOLS)) == 17
 
 
 def test_doctor_says_how_agents_reach_the_vault():
     assert [line.split()[0] for line in vault_status({})] == ["WARNING", "note"]
     lines = vault_status({**ENGINE, "PRAETORIUM_VAULT": "/srv/vault"})
     assert lines[0].startswith("ok") and "t0ken" not in lines[0]
-    assert lines[1] == "ok       vault guardrail: agents reach /srv/vault only through `prae`"
+    assert lines[1] == "ok       vault guardrail: agents reach /srv/vault only through Praetorium"
     assert "PRAETORIUM_TOKEN isn't" in vault_status({"PRAETORIUM_URL": "http://x"})[0]
